@@ -1,0 +1,76 @@
+import Foundation
+import SpeakerEval
+import SpeakerKit
+
+// usage: speaker-eval --meeting ES2004a [--data data/ami] [--hyp output/ES2004a.Mix-Headset]
+var options: [String: String] = [:]
+var it = CommandLine.arguments.dropFirst().makeIterator()
+while let flag = it.next() {
+    guard flag.hasPrefix("--"), let value = it.next() else {
+        print("usage: speaker-eval --meeting <id> [--data data/ami] [--hyp output/<id>.Mix-Headset]")
+        exit(64)
+    }
+    options[String(flag.dropFirst(2))] = value
+}
+guard let meeting = options["meeting"] else {
+    print("usage: speaker-eval --meeting <id> [--data data/ami] [--hyp output/<id>.Mix-Headset]")
+    exit(64)
+}
+let dataDir = URL(fileURLWithPath: options["data"] ?? "data/ami")
+let hypDir = URL(fileURLWithPath: options["hyp"] ?? "output/\(meeting).Mix-Headset")
+
+func readJSON<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(contentsOf: hypDir.appendingPathComponent(name)))
+}
+
+func row(_ label: String, _ ref: String, _ hyp: String) {
+    print(label.padding(toLength: 30, withPad: " ", startingAt: 0)
+          + ref.padding(toLength: 14, withPad: " ", startingAt: 0) + hyp)
+}
+
+do {
+    // Reference: human word transcript (NXT XML) and the standard "who spoke when" RTTM.
+    let ref = try AMIReferenceLoader.load(meeting: meeting, annotationsDir: dataDir.appendingPathComponent("manual"))
+    let refSegments = try RTTM.load(dataDir.appendingPathComponent("\(meeting).rttm"))
+
+    // Hypothesis: our pipeline's outputs, read back from JSON (no models are run here).
+    let transcript = try readJSON(Transcript.self, "transcript.json")
+    let diarization = try readJSON(Diarization.self, "diarization.json")
+
+    print("meeting \(meeting): reference vs hypothesis (sanity checks, no scoring yet)\n")
+    row("", "reference", "hypothesis")
+    row("words", "\(ref.words.count)", "\(transcript.words.count)")
+    row("speakers", "\(Set(refSegments.map(\.speaker)).count)", "\(diarization.speakers.count)")
+    row("speaker segments", "\(refSegments.count)", "\(diarization.segments.count)")
+    row("speech time (s)", String(format: "%.1f", Timeline.speechTime(refSegments)),
+        String(format: "%.1f", Timeline.speechTime(diarization.segments)))
+    row("overlapped speech (s)", String(format: "%.1f", Timeline.overlapTime(refSegments)),
+        String(format: "%.1f", Timeline.overlapTime(diarization.segments)))
+
+    print("\nreference speakers (channel → participant):")
+    let refWordsBySpeaker = Dictionary(grouping: ref.words, by: \.speaker)
+    let refTimes = Timeline.speakerTimes(refSegments)
+    for (letter, id) in ref.speakers.sorted(by: { $0.key < $1.key }) {
+        print(String(format: "  %@ → %@  %4d words  %6.1f s speech",
+                     letter, id, refWordsBySpeaker[id]?.count ?? 0, refTimes[id] ?? 0))
+    }
+    print("hypothesis speakers:")
+    let hypTimes = Timeline.speakerTimes(diarization.segments)
+    for s in diarization.speakers { print(String(format: "  %@  %6.1f s speech", s, hypTimes[s] ?? 0)) }
+
+    // Consistency: the RTTM was derived from these same annotations, so nearly every reference word
+    // should sit inside a segment of its own speaker. A low number would mean we parsed or mapped wrong.
+    let bySpeaker = Dictionary(grouping: refSegments, by: \.speaker)
+    let consistent = ref.words.filter { w in
+        let mid = (w.start + w.end) / 2
+        return bySpeaker[w.speaker]?.contains { $0.start <= mid && mid <= $0.end } ?? false
+    }.count
+    print(String(format: "\nreference words inside own-speaker RTTM segment: %d / %d (%.1f%%)",
+                 consistent, ref.words.count, 100 * Double(consistent) / Double(ref.words.count)))
+    print("truncated words: \(ref.words.filter(\.truncated).count), untimed words dropped: \(ref.untimedWordCount)")
+    print(String(format: "reference span: %.2f – %.2f s",
+                 ref.words.first?.start ?? 0, ref.words.last?.end ?? 0))
+} catch {
+    FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
+    exit(1)
+}

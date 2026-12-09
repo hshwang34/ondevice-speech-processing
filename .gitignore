@@ -4,7 +4,7 @@
 DerivedData/
 *.xcodeproj/xcuserdata/
 
-# Local audio and run outputs (can be large or private)
+# Local audio, run outputs, and the full AMI annotation zip (extracted files are tracked)
 /audio/
 /output/
 
@@ -12,3 +12,4 @@ DerivedData/
 .claude/worktrees/
 
 .DS_Store
+/data/**/*.zip
