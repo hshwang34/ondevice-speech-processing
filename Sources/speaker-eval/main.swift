@@ -137,6 +137,24 @@ do {
     }
     try segLST(refBySpeaker).write(to: hypDir.appendingPathComponent("cpwer_ref.json"))
     try segLST(hypBySpeaker).write(to: hypDir.appendingPathComponent("cpwer_hyp.json"))
+
+    // E5: the whole evaluation in one machine-readable file next to the outputs it scores.
+    let report = EvalReport(
+        meeting: meeting, transcriber: transcript.engine, diarizer: diarization.engine,
+        referenceFiles: ["\(meeting).rttm", "\(meeting).uem", "manual/words/\(meeting).*.words.xml"]
+            .map { dataDir.appendingPathComponent($0).relativePath },
+        hypothesisDir: hypDir.relativePath,
+        reference: .init(words: refText.count, speakers: Set(refSegments.map(\.speaker)).count,
+                         speechSeconds: Timeline.speechTime(refSegments), overlapSeconds: Timeline.overlapTime(refSegments)),
+        hypothesis: .init(words: hypText.count, speakers: diarization.speakers.count,
+                          speechSeconds: Timeline.speechTime(diarization.segments),
+                          overlapSeconds: Timeline.overlapTime(diarization.segments)),
+        derStrict: results[0], derGenerous: results[1], wer: w, cpwer: cp)
+    let reportURL = hypDir.appendingPathComponent("eval.json")
+    try report.write(to: reportURL)
+    print(String(format: "\nsummary  DER %.1f%% strict / %.1f%% generous   WER %.1f%%   cpWER %.1f%%",
+                 100 * results[0].der, 100 * results[1].der, 100 * w.wer, 100 * cp.cpwer))
+    print("report written to \(reportURL.relativePath)")
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)
