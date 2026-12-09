@@ -83,6 +83,19 @@ do {
     if diarization.segments.count > 8 { print("  ...") }
     try writeJSON(diarization, to: "diarization.json")
 
+    // Stage 4: alignment. Pure logic over the two outputs above.
+    let (aligned, alignSeconds) = await measure { TranscriptAligner().align(transcript, diarization) }
+    metrics.append(StageMetrics(stage: "align", processingSeconds: alignSeconds, audioSeconds: clip.duration))
+
+    let byMethod = Dictionary(grouping: aligned.words, by: \.method).mapValues(\.count)
+    print("\n\(aligned.turns.count) turns; words by method: "
+          + AttributedWord.Method.allCases.map { "\($0.rawValue) \(byMethod[$0] ?? 0)" }.joined(separator: ", "))
+    for t in aligned.turns.prefix(10) {
+        print("  [\(timestamp(t.start)) \(t.speaker ?? "??")] \(t.text)")
+    }
+    if aligned.turns.count > 10 { print("  ...") }
+    try writeJSON(aligned, to: "speaker_transcript.json")
+
     print()
     metrics.forEach(report)
     for key in ["segmentation", "embedding", "clustering", "postProcessing"] {

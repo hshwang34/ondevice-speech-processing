@@ -32,5 +32,10 @@ let package = Package(
             name: "speaker-cli",
             dependencies: ["SpeakerKit"]
         ),
+        // Unit tests for pure logic (alignment); no models are loaded.
+        .testTarget(
+            name: "SpeakerKitTests",
+            dependencies: ["SpeakerKit"]
+        ),
     ]
 )
