@@ -37,7 +37,7 @@ do {
     let transcript = try readJSON(Transcript.self, "transcript.json")
     let diarization = try readJSON(Diarization.self, "diarization.json")
 
-    print("meeting \(meeting): reference vs hypothesis (sanity checks, no scoring yet)\n")
+    print("meeting \(meeting): reference vs hypothesis\n")
     row("", "reference", "hypothesis")
     row("words", "\(ref.words.count)", "\(transcript.words.count)")
     row("speakers", "\(Set(refSegments.map(\.speaker)).count)", "\(diarization.speakers.count)")
@@ -70,6 +70,27 @@ do {
     print("truncated words: \(ref.words.filter(\.truncated).count), untimed words dropped: \(ref.untimedWordCount)")
     print(String(format: "reference span: %.2f – %.2f s",
                  ref.words.first?.start ?? 0, ref.words.last?.end ?? 0))
+
+    // E2: diarization error rate, under both scoring conventions.
+    let uem = try UEM.load(dataDir.appendingPathComponent("\(meeting).uem"), meeting: meeting)
+    let results = [
+        DER.score(reference: refSegments, hypothesis: diarization.segments, uem: uem,
+                  settings: .strict, name: "strict (no collar, overlap scored)"),
+        DER.score(reference: refSegments, hypothesis: diarization.segments, uem: uem,
+                  settings: .generous, name: "generous (0.25 s collar, overlap skipped)"),
+    ]
+    print(String(format: "\nDER (scored window %.1f–%.1f s)", uem.lowerBound, uem.upperBound))
+    print("  " + "".padding(toLength: 44, withPad: " ", startingAt: 0)
+          + "  ref (s)   missed      false alarm  confusion    DER")
+    for r in results {
+        func pct(_ x: Double) -> String { String(format: "%6.1f %4.1f%%", x, 100 * x / r.referenceSeconds) }
+        print("  " + r.settings.padding(toLength: 44, withPad: " ", startingAt: 0)
+              + String(format: "%7.1f   ", r.referenceSeconds)
+              + pct(r.missedSeconds) + "  " + pct(r.falseAlarmSeconds) + "  " + pct(r.confusionSeconds)
+              + String(format: "  %5.1f%%", 100 * r.der))
+    }
+    print("  mapping: " + results[0].mapping.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value)" }
+        .joined(separator: ", "))
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)

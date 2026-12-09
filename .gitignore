@@ -13,3 +13,6 @@ DerivedData/
 
 .DS_Store
 /data/**/*.zip
+
+# EasyCom is CC BY-NC 4.0 (non-commercial): kept local, never committed
+/data/easycom/

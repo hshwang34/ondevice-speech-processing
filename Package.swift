@@ -48,5 +48,10 @@ let package = Package(
             name: "SpeakerKitTests",
             dependencies: ["SpeakerKit"]
         ),
+        // Unit tests for the scorers (DER); hand-built timelines with known answers.
+        .testTarget(
+            name: "SpeakerEvalTests",
+            dependencies: ["SpeakerEval", "SpeakerKit"]
+        ),
     ]
 )
