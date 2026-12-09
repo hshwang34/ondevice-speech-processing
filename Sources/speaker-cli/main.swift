@@ -18,11 +18,32 @@ guard let path = args.first else {
 let url = URL(fileURLWithPath: path)
 let outDir = outRoot.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
 
-func report(_ m: StageMetrics) {
-    let load = m.loadSeconds.map { String(format: "load %7.2f s  ", $0) } ?? String(repeating: " ", count: 16)
-    let stage = ("[" + m.stage + "]").padding(toLength: 13, withPad: " ", startingAt: 0)
-    print(stage + load + String(format: "process %7.3f s  RTF %.4f  (%.0fx real time)",
-                                m.processingSeconds, m.rtf, m.rtfx))
+/// Prints the per-stage table. RTF = processing / audio duration (lower is faster);
+/// "speed" is its inverse, FluidAudio's RTFx.
+func printReport(_ r: RunReport) {
+    func row(_ name: String, _ load: Double?, _ process: Double, _ rtf: Double?, _ speed: Double?) {
+        let cols = [
+            name.padding(toLength: 16, withPad: " ", startingAt: 0),
+            load.map { String(format: "%9.2f", $0) } ?? "        –",
+            String(format: "%12.3f", process),
+            rtf.map { String(format: "%10.4f", $0) } ?? "",
+            speed.map { String(format: "%9.0fx", $0) } ?? "",
+        ]
+        print(cols.joined())
+    }
+    print(String(format: "\nperformance — %.1f s of audio (%@, %@)", r.audioSeconds, r.transcriber, r.diarizer))
+    print("stage           load (s) process (s)       RTF     speed")
+    for m in r.stages {
+        row(m.stage, m.loadSeconds, m.processingSeconds, m.rtf, m.rtfx)
+        if m.stage == "diarize" {
+            for key in ["segmentation", "embedding", "clustering"] {
+                if let s = r.diarizerInternal[key] { row("  " + key, nil, s, nil, nil) }
+            }
+        }
+    }
+    let t = r.total
+    row("total", t.loadSeconds, t.processingSeconds, t.rtf, t.rtfx)
+    print(String(format: "wall clock %.2f s (includes load, I/O; diarize sub-stages run concurrently)", r.wallSeconds))
 }
 
 func writeJSON<T: Encodable>(_ value: T, to name: String) throws {
@@ -37,6 +58,8 @@ func writeJSON<T: Encodable>(_ value: T, to name: String) throws {
 func timestamp(_ s: Double) -> String {
     String(format: "%02d:%06.3f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60))
 }
+
+let runStart = ContinuousClock.now
 
 do {
     // Stage 1: preprocessing (decode + downmix + resample). No model involved.
@@ -96,12 +119,14 @@ do {
     if aligned.turns.count > 10 { print("  ...") }
     try writeJSON(aligned, to: "speaker_transcript.json")
 
-    print()
-    metrics.forEach(report)
-    for key in ["segmentation", "embedding", "clustering", "postProcessing"] {
-        guard let s = diarization.internalTimings[key] else { continue }
-        print("    " + key.padding(toLength: 15, withPad: " ", startingAt: 0) + String(format: "%7.3f s", s))
-    }
+    let wall = (ContinuousClock.now - runStart).components
+    let report = RunReport(
+        input: url.lastPathComponent, audioSeconds: clip.duration,
+        transcriber: transcriber.name, diarizer: diarizer.name,
+        stages: metrics, diarizerInternal: diarization.internalTimings,
+        wallSeconds: Double(wall.seconds) + Double(wall.attoseconds) / 1e18)
+    try writeJSON(report, to: "metrics.json")
+    printReport(report)
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)

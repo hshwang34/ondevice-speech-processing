@@ -24,6 +24,21 @@ public struct StageMetrics: Sendable, Codable {
     public var rtf: Double { processingSeconds / audioSeconds }
     /// Inverse of RTF (FluidAudio's convention): how many seconds of audio per second of compute.
     public var rtfx: Double { audioSeconds / processingSeconds }
+
+    // Encode the derived ratios too, so metrics.json is readable on its own.
+    // Decoding uses the synthesized init and ignores the extra keys.
+    private enum DerivedKeys: String, CodingKey { case rtf, rtfx }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(stage, forKey: .stage)
+        try c.encodeIfPresent(loadSeconds, forKey: .loadSeconds)
+        try c.encode(processingSeconds, forKey: .processingSeconds)
+        try c.encode(audioSeconds, forKey: .audioSeconds)
+        var d = encoder.container(keyedBy: DerivedKeys.self)
+        try d.encode(rtf, forKey: .rtf)
+        try d.encode(rtfx, forKey: .rtfx)
+    }
 }
 
 /// Runs `body` and returns its result with the elapsed wall-clock seconds.
