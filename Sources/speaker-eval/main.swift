@@ -106,6 +106,37 @@ do {
     // The normalized texts, for inspection and for cross-checking with other WER tools.
     try (refText.joined(separator: " ") + "\n").write(to: hypDir.appendingPathComponent("wer_ref.txt"), atomically: true, encoding: .utf8)
     try (hypText.joined(separator: " ") + "\n").write(to: hypDir.appendingPathComponent("wer_hyp.txt"), atomically: true, encoding: .utf8)
+
+    // E4: cpWER — words must also land under the right speaker. Each side's words are grouped by
+    // speaker (reference: annotated speaker; hypothesis: the aligner's label) before comparing.
+    let attributed = try readJSON(SpeakerTranscript.self, "speaker_transcript.json")
+    let refBySpeaker = Dictionary(grouping: ref.words, by: \.speaker)
+        .mapValues { TextNormalizer.normalize($0.sorted { $0.start < $1.start }.map(\.text)) }
+    let hypBySpeaker = Dictionary(grouping: attributed.words.filter { $0.speaker != nil }, by: { $0.speaker! })
+        .mapValues { TextNormalizer.normalize($0.sorted { $0.word.start < $1.word.start }.map(\.word.text)) }
+    let unattributed = TextNormalizer.normalize(attributed.words.filter { $0.speaker == nil }.map(\.word.text)).count
+    let cp = CPWER.score(reference: refBySpeaker, hypothesis: hypBySpeaker, unattributedWords: unattributed)
+    print("\ncpWER (same normalization; each reference speaker paired with one hypothesis speaker)")
+    for p in cp.pairs {
+        let words = p.reference.map { refBySpeaker[$0]!.count } ?? 0
+        print(String(format: "  %@ ↔ %@  %4d ref words  S %3d  D %3d  I %3d  WER %5.1f%%",
+                     (p.reference ?? "(none)").padding(toLength: 7, withPad: " ", startingAt: 0),
+                     (p.hypothesis ?? "(none)").padding(toLength: 6, withPad: " ", startingAt: 0),
+                     words, p.result.substitutions, p.result.deletions, p.result.insertions, 100 * p.result.wer))
+    }
+    print(String(format: "  unattributed hypothesis words (counted as insertions): %d", cp.unattributedWords))
+    print(String(format: "  substitutions %d  deletions %d  insertions %d  →  cpWER %.1f%%",
+                 cp.substitutions, cp.deletions, cp.insertions, 100 * cp.cpwer))
+    print(String(format: "  attribution cost (cpWER − WER): %.1f points", 100 * (cp.cpwer - w.wer)))
+    // Per-speaker texts in meeteval's SegLST format (one segment per speaker), for cross-checking.
+    func segLST(_ bySpeaker: [String: [String]]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: bySpeaker.keys.sorted().map {
+            ["session_id": meeting, "speaker": $0, "words": bySpeaker[$0]!.joined(separator: " "),
+             "start_time": 0, "end_time": 1] as [String: Any]
+        }, options: [.prettyPrinted, .sortedKeys])
+    }
+    try segLST(refBySpeaker).write(to: hypDir.appendingPathComponent("cpwer_ref.json"))
+    try segLST(hypBySpeaker).write(to: hypDir.appendingPathComponent("cpwer_hyp.json"))
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)
