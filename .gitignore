@@ -5,8 +5,8 @@ DerivedData/
 *.xcodeproj/xcuserdata/
 
 # Local audio and run outputs (can be large or private)
-audio/
-output/
+/audio/
+/output/
 
 # Claude worktrees
 .claude/worktrees/
