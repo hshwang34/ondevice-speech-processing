@@ -1,0 +1,14 @@
+# SwiftPM / Xcode build products
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+
+# Local audio and run outputs (can be large or private)
+audio/
+output/
+
+# Claude worktrees
+.claude/worktrees/
+
+.DS_Store
