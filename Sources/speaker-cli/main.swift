@@ -20,8 +20,9 @@ let outDir = outRoot.appendingPathComponent(url.deletingPathExtension().lastPath
 
 func report(_ m: StageMetrics) {
     let load = m.loadSeconds.map { String(format: "load %7.2f s  ", $0) } ?? String(repeating: " ", count: 16)
-    print(String(format: "[%-10@] %@process %7.3f s  RTF %.4f  (%.0fx real time)",
-                 m.stage, load, m.processingSeconds, m.rtf, m.rtfx))
+    let stage = ("[" + m.stage + "]").padding(toLength: 13, withPad: " ", startingAt: 0)
+    print(stage + load + String(format: "process %7.3f s  RTF %.4f  (%.0fx real time)",
+                                m.processingSeconds, m.rtf, m.rtfx))
 }
 
 func writeJSON<T: Encodable>(_ value: T, to name: String) throws {
@@ -62,8 +63,32 @@ do {
     if transcript.words.count > 12 { print("  ...") }
     try writeJSON(transcript, to: "transcript.json")
 
+    // Stage 3: diarization. Runs after transcription, not concurrently, so the two stages don't
+    // compete for the Neural Engine / GPU and each timing reflects one stage alone.
+    let diarizer: any Diarizer = PyannoteOfflineDiarizer()
+    print("\nloading \(diarizer.name) ...")
+    let (_, diarLoadSeconds) = try await measure { try await diarizer.prepare() }
+    let (diarization, diarSeconds) = try await measure { try await diarizer.diarize(clip) }
+    metrics.append(StageMetrics(stage: "diarize", loadSeconds: diarLoadSeconds,
+                                processingSeconds: diarSeconds, audioSeconds: clip.duration))
+
+    print("\n\(diarization.speakers.count) speakers, \(diarization.segments.count) segments")
+    for speaker in diarization.speakers {
+        let total = diarization.segments.filter { $0.speaker == speaker }.reduce(0) { $0 + $1.end - $1.start }
+        print(String(format: "  %@  %7.1f s speech", speaker, total))
+    }
+    for s in diarization.segments.prefix(8) {
+        print("  \(timestamp(s.start)) – \(timestamp(s.end))  \(s.speaker)")
+    }
+    if diarization.segments.count > 8 { print("  ...") }
+    try writeJSON(diarization, to: "diarization.json")
+
     print()
     metrics.forEach(report)
+    for key in ["segmentation", "embedding", "clustering", "postProcessing"] {
+        guard let s = diarization.internalTimings[key] else { continue }
+        print("    " + key.padding(toLength: 15, withPad: " ", startingAt: 0) + String(format: "%7.3f s", s))
+    }
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)
