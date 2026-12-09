@@ -91,6 +91,21 @@ do {
     }
     print("  mapping: " + results[0].mapping.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value)" }
         .joined(separator: ", "))
+
+    // E3: word error rate on the text alone, speakers ignored. The reference is every speaker's words
+    // merged in start-time order; during overlap that order is a guess, which E4 (cpWER) avoids.
+    let refText = TextNormalizer.normalize(ref.words.sorted { $0.start < $1.start }.map(\.text))
+    let hypText = TextNormalizer.normalize(transcript.words.map(\.text))
+    let w = WER.score(reference: refText, hypothesis: hypText)
+    print("\nWER (normalized: lowercase, no punctuation, numbers spelled out, fillers removed)")
+    print(String(format: "  reference %d words, hypothesis %d words", w.referenceWords, w.hypothesisWords))
+    print(String(format: "  substitutions %d (%.1f%%)  deletions %d (%.1f%%)  insertions %d (%.1f%%)  →  WER %.1f%%",
+                 w.substitutions, 100 * Double(w.substitutions) / Double(w.referenceWords),
+                 w.deletions, 100 * Double(w.deletions) / Double(w.referenceWords),
+                 w.insertions, 100 * Double(w.insertions) / Double(w.referenceWords), 100 * w.wer))
+    // The normalized texts, for inspection and for cross-checking with other WER tools.
+    try (refText.joined(separator: " ") + "\n").write(to: hypDir.appendingPathComponent("wer_ref.txt"), atomically: true, encoding: .utf8)
+    try (hypText.joined(separator: " ") + "\n").write(to: hypDir.appendingPathComponent("wer_hyp.txt"), atomically: true, encoding: .utf8)
 } catch {
     FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
     exit(1)
