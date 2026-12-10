@@ -17,7 +17,10 @@ public enum ModelSetup {
             await m.cleanup()
         },
         Step(title: "Live speakers (LS-EEND)") { handler in
-            _ = try await LSEENDModel.loadFromHuggingFace(variant: .dihard3, progressHandler: handler)
+            // The default variant; the others download the first time they are picked in settings.
+            var variant = LSEENDVariant.dihard3
+            if case .lseend(let v) = LiveDiarizer.Engine.default { variant = v }
+            _ = try await LSEENDModel.loadFromHuggingFace(variant: variant, progressHandler: handler)
         },
         Step(title: "Live speakers (Sortformer)") { handler in
             _ = try await SortformerModels.loadFromHuggingFace(config: .default, progressHandler: handler)

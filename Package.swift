@@ -13,6 +13,7 @@ let package = Package(
         .executable(name: "speaker-cli", targets: ["speaker-cli"]),
         .executable(name: "speaker-eval", targets: ["speaker-eval"]),
         .executable(name: "identity-eval", targets: ["identity-eval"]),
+        .executable(name: "live-replay", targets: ["live-replay"]),
     ],
     dependencies: [
         // Pinned exactly: FluidAudio is pre-1.0 and its API changes between minor releases.
@@ -47,6 +48,11 @@ let package = Package(
         // Speaker-recognition measurement harnesses (voiceprint accuracy on AMI meetings).
         .executableTarget(
             name: "identity-eval",
+            dependencies: ["SpeakerEval", "SpeakerKit"]
+        ),
+        // Replays a recording through the app's live pass (Mac only), then the careful pass.
+        .executableTarget(
+            name: "live-replay",
             dependencies: ["SpeakerEval", "SpeakerKit"]
         ),
         // Unit tests for pure logic (alignment); no models are loaded.
