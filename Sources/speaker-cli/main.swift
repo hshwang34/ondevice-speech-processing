@@ -1,7 +1,7 @@
 import Foundation
 import SpeakerKit
 
-// usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>]
+// usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>] [--speakers N]
 var args = Array(CommandLine.arguments.dropFirst())
 @MainActor func option(_ flag: String) -> String? {
     guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
@@ -14,13 +14,23 @@ let minSegment = option("--min-segment").flatMap(Double.init)
 
 func usage() -> Never {
     print("speaker-cli \(SpeakerKit.version)")
-    print("usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>]")
+    print("usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>] [--speakers N]")
     print("  --out          output root (default ./output)")
     print("  --diarizer     \(DiarizerFactory.names.joined(separator: " | ")) (default pyannote)")
     print("  --min-segment  pyannote: shortest segment kept, seconds (default 1.0)")
+    print("  --speakers     pyannote: known number of speakers, a positive integer (default: estimated)")
     exit(64)  // EX_USAGE
 }
-guard let path = args.first, let selectedDiarizer = DiarizerFactory.make(diarizerName, minSegmentDuration: minSegment)
+var numSpeakers: Int? = nil
+if let raw = option("--speakers") {
+    guard let n = Int(raw), n > 0 else {
+        FileHandle.standardError.write(Data("error: --speakers needs a positive integer, got '\(raw)'\n".utf8))
+        usage()
+    }
+    numSpeakers = n
+}
+guard let path = args.first,
+      let selectedDiarizer = DiarizerFactory.make(diarizerName, minSegmentDuration: minSegment, numSpeakers: numSpeakers)
 else { usage() }
 
 let url = URL(fileURLWithPath: path)

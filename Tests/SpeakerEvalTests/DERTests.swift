@@ -75,4 +75,21 @@ struct DERTests {
         #expect(r.referenceSeconds == 3)
         #expect(r.missedSeconds == 3)
     }
+
+    @Test func byNameDoesNotRemap() {
+        // hyp says "bob" where alice spoke → confusion, even though optimal would swap names
+        let ref = [seg("alice", 0, 4), seg("bob", 5, 9)], hyp = [seg("bob", 0, 4), seg("alice", 5, 9)]
+        let r = DER.score(reference: ref, hypothesis: hyp, uem: uem, settings: .strict,
+                          mapping: .byName(remappable: [], onto: []))
+        #expect(r.confusionSeconds == 8)
+    }
+
+    @Test func newLabelsMapOnlyOntoUnenrolled() {
+        // carol never enrolled; "new-1" covers carol → correct. "new-2" covers alice (enrolled) → confusion.
+        let ref = [seg("alice", 0, 4), seg("carol", 5, 9)], hyp = [seg("new-2", 0, 4), seg("new-1", 5, 9)]
+        let r = DER.score(reference: ref, hypothesis: hyp, uem: uem, settings: .strict,
+                          mapping: .byName(remappable: ["new-1", "new-2"], onto: ["carol"]))
+        #expect(r.confusionSeconds == 4)
+        #expect(r.mapping["new-1"] == "carol")
+    }
 }

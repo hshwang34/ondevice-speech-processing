@@ -92,6 +92,24 @@ do {
     print("  mapping: " + results[0].mapping.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value)" }
         .joined(separator: ", "))
 
+    // Speech detection: the same two conventions, but only "is anyone speaking?" (speakers ignored).
+    let speech = [
+        SpeechDetection.score(reference: refSegments, hypothesis: diarization.segments, uem: uem,
+                              settings: .strict, name: results[0].settings),
+        SpeechDetection.score(reference: refSegments, hypothesis: diarization.segments, uem: uem,
+                              settings: .generous, name: results[1].settings),
+    ]
+    print("\nSpeech detection (speakers ignored; same scored window)")
+    print("  " + "".padding(toLength: 44, withPad: " ", startingAt: 0)
+          + "  ref (s)   missed      false alarm  total")
+    for r in speech {
+        func pct(_ x: Double) -> String { String(format: "%6.1f %4.1f%%", x, 100 * x / r.referenceSeconds) }
+        print("  " + r.settings.padding(toLength: 44, withPad: " ", startingAt: 0)
+              + String(format: "%7.1f   ", r.referenceSeconds)
+              + pct(r.missedSeconds) + "  " + pct(r.falseAlarmSeconds)
+              + String(format: "  %5.1f%%", 100 * r.errorRate))
+    }
+
     // E3: word error rate on the text alone, speakers ignored. The reference is every speaker's words
     // merged in start-time order; during overlap that order is a guess, which E4 (cpWER) avoids.
     let refText = TextNormalizer.normalize(ref.words.sorted { $0.start < $1.start }.map(\.text))
@@ -149,7 +167,8 @@ do {
         hypothesis: .init(words: hypText.count, speakers: diarization.speakers.count,
                           speechSeconds: Timeline.speechTime(diarization.segments),
                           overlapSeconds: Timeline.overlapTime(diarization.segments)),
-        derStrict: results[0], derGenerous: results[1], wer: w, cpwer: cp)
+        derStrict: results[0], derGenerous: results[1],
+        speechStrict: speech[0], speechGenerous: speech[1], wer: w, cpwer: cp)
     let reportURL = hypDir.appendingPathComponent("eval.json")
     try report.write(to: reportURL)
     print(String(format: "\nsummary  DER %.1f%% strict / %.1f%% generous   WER %.1f%%   cpWER %.1f%%",

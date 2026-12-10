@@ -52,19 +52,39 @@ public struct DERResult: Sendable, Encodable {
     }
 }
 
+/// How hypothesis labels are tied to reference names before errors are counted.
+public enum DERMapping: Sendable {
+    /// Labels carry no meaning ("S1", "S2"): find the best one-to-one renaming first. The classic DER.
+    case optimal
+    /// Labels are already person names and must not be freely renamed ("who spoke when, by name").
+    /// Labels outside `remappable` map to themselves, even if the reference has no such name (their time
+    /// then counts as confusion or false alarm). Labels in `remappable` (the "new-k" labels for people never
+    /// enrolled) are mapped optimally and one-to-one, but only onto the reference names in `onto`.
+    case byName(remappable: Set<String>, onto: Set<String>)
+}
+
 public enum DER {
     /// Diarization error rate of `hypothesis` against `reference`, inside the scoring window `uem`.
     ///
     /// 1. Decide which time is scored: the UEM, minus collars, minus reference overlap if requested.
-    /// 2. Map hypothesis labels to reference labels one-to-one so that matched time is maximal
-    ///    (labels like "S1" carry no meaning, so the scorer must find the best renaming first).
+    /// 2. Map hypothesis labels to reference labels. With `.optimal` the mapping is one-to-one with matched
+    ///    time maximal (labels like "S1" carry no meaning, so the scorer must find the best renaming first).
+    ///    With `.byName` names are kept as they are, except the remappable "new-k" labels.
     /// 3. Walk the timeline in elementary intervals and count missed, false-alarm and confused time.
     public static func score(reference: [SpeakerSegment], hypothesis: [SpeakerSegment],
                              uem: ClosedRange<Double>, settings: DERSettings,
-                             name: String = "custom") -> DERResult {
+                             name: String = "custom", mapping policy: DERMapping = .optimal) -> DERResult {
         let scored = scoredRegions(reference: reference, uem: uem, settings: settings)
         let intervals = elementaryIntervals(reference: reference, hypothesis: hypothesis, within: scored)
-        let mapping = optimalMapping(intervals)
+        let mapping: [String: String]
+        switch policy {
+        case .optimal:
+            mapping = optimalMapping(intervals)
+        case let .byName(remappable, onto):
+            var m = optimalMapping(intervals, hypotheses: remappable, references: onto)
+            for h in Set(hypothesis.map(\.speaker)) where !remappable.contains(h) { m[h] = h }
+            mapping = m
+        }
 
         var total = 0.0, miss = 0.0, fa = 0.0, conf = 0.0
         for iv in intervals {
@@ -128,15 +148,17 @@ public enum DER {
     }
 
     /// One-to-one hypothesis→reference mapping that maximises co-occurring time (Hungarian algorithm).
-    static func optimalMapping(_ intervals: [Interval]) -> [String: String] {
-        let refs = Array(Set(intervals.flatMap(\.ref))).sorted()
-        let hyps = Array(Set(intervals.flatMap(\.hyp))).sorted()
+    /// `hypotheses` / `references`, when given, restrict the labels that take part (the sub-matrix only).
+    static func optimalMapping(_ intervals: [Interval], hypotheses: Set<String>? = nil,
+                               references: Set<String>? = nil) -> [String: String] {
+        let refs = Array(Set(intervals.flatMap(\.ref)).filter { references?.contains($0) ?? true }).sorted()
+        let hyps = Array(Set(intervals.flatMap(\.hyp)).filter { hypotheses?.contains($0) ?? true }).sorted()
         guard !refs.isEmpty, !hyps.isEmpty else { return [:] }
         var overlap = Array(repeating: Array(repeating: 0.0, count: refs.count), count: hyps.count)
         let ri = Dictionary(uniqueKeysWithValues: refs.enumerated().map { ($1, $0) })
         let hi = Dictionary(uniqueKeysWithValues: hyps.enumerated().map { ($1, $0) })
         for iv in intervals {
-            for h in iv.hyp { for r in iv.ref { overlap[hi[h]!][ri[r]!] += iv.end - iv.start } }
+            for h in iv.hyp where hi[h] != nil { for r in iv.ref where ri[r] != nil { overlap[hi[h]!][ri[r]!] += iv.end - iv.start } }
         }
         let assignment = Hungarian.maximize(overlap)
         var mapping: [String: String] = [:]

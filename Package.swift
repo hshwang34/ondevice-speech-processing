@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "SpeakerKit", targets: ["SpeakerKit"]),
         .executable(name: "speaker-cli", targets: ["speaker-cli"]),
         .executable(name: "speaker-eval", targets: ["speaker-eval"]),
+        .executable(name: "identity-eval", targets: ["identity-eval"]),
     ],
     dependencies: [
         // Pinned exactly: FluidAudio is pre-1.0 and its API changes between minor releases.
@@ -41,6 +42,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "speaker-eval",
+            dependencies: ["SpeakerEval", "SpeakerKit"]
+        ),
+        // Speaker-recognition measurement harnesses (voiceprint accuracy on AMI meetings).
+        .executableTarget(
+            name: "identity-eval",
             dependencies: ["SpeakerEval", "SpeakerKit"]
         ),
         // Unit tests for pure logic (alignment); no models are loaded.

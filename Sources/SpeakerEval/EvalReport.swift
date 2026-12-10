@@ -20,6 +20,9 @@ public struct EvalReport: Sendable, Encodable {
         public let cpwer: Double
         /// cpWER − WER: share of reference words lost to speaker attribution rather than recognition.
         public let attributionCost: Double
+        /// Share of reference speech time the diarizer missed / invented, speakers ignored (strict convention).
+        public let speechMissStrict: Double
+        public let speechFalseAlarmStrict: Double
     }
 
     public let meeting: String
@@ -33,12 +36,14 @@ public struct EvalReport: Sendable, Encodable {
     public let hypothesis: Stats
     public let summary: Summary
     public let der: [DERResult]
+    public let speechDetection: [SpeechDetectionResult]
     public let wer: WERResult
     public let cpwer: CPWERResult
 
     public init(meeting: String, transcriber: String, diarizer: String, referenceFiles: [String],
                 hypothesisDir: String, reference: Stats, hypothesis: Stats,
-                derStrict: DERResult, derGenerous: DERResult, wer: WERResult, cpwer: CPWERResult) {
+                derStrict: DERResult, derGenerous: DERResult,
+                speechStrict: SpeechDetectionResult, speechGenerous: SpeechDetectionResult, wer: WERResult, cpwer: CPWERResult) {
         self.meeting = meeting; self.transcriber = transcriber; self.diarizer = diarizer
         self.referenceFiles = referenceFiles; self.hypothesisDir = hypothesisDir
         self.normalization = "lowercase; punctuation stripped; hyphens split; numbers spelled out; "
@@ -46,8 +51,11 @@ public struct EvalReport: Sendable, Encodable {
             + "AMI letter sequences joined; contractions and British spellings mapped"
         self.reference = reference; self.hypothesis = hypothesis
         self.summary = Summary(derStrict: derStrict.der, derGenerous: derGenerous.der, wer: wer.wer,
-                               cpwer: cpwer.cpwer, attributionCost: cpwer.cpwer - wer.wer)
-        self.der = [derStrict, derGenerous]; self.wer = wer; self.cpwer = cpwer
+                               cpwer: cpwer.cpwer, attributionCost: cpwer.cpwer - wer.wer,
+                               speechMissStrict: speechStrict.missRate,
+                               speechFalseAlarmStrict: speechStrict.falseAlarmRate)
+        self.der = [derStrict, derGenerous]
+        self.speechDetection = [speechStrict, speechGenerous]; self.wer = wer; self.cpwer = cpwer
     }
 
     public func write(to url: URL) throws {
