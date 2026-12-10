@@ -59,10 +59,16 @@ final class AudioCapture: @unchecked Sendable {
     /// Seconds of microphone audio that could not be converted and were written as silence.
     var droppedSeconds: Double { dropped.withLock { $0 } }
 
-    /// True from `start` until `stop` finishes; other audio code (sample playback) must leave the
-    /// audio session alone meanwhile.
-    static var isRunning: Bool { running.withLock { $0 } }
+    /// True while a recording owns the audio session: from `reserve(true)` (the session starts
+    /// preparing) or `start` until `stop` finishes and the reservation is released. Other audio code
+    /// (sample playback) must leave the session alone meanwhile.
+    static var isRunning: Bool { running.withLock { $0 } || reserved.withLock { $0 } }
     private static let running = OSAllocatedUnfairLock(initialState: false)
+    private static let reserved = OSAllocatedUnfairLock(initialState: false)
+
+    /// Claims (or releases) the audio session for a recording before the microphone starts, so
+    /// nothing else configures it while the live models load.
+    static func reserve(_ on: Bool) { reserved.withLock { $0 = on } }
 
     /// Seconds of 16 kHz audio written (final after `stop`).
     var writtenSeconds: Double { writer?.seconds ?? finalSeconds }

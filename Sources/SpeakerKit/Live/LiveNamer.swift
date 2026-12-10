@@ -7,9 +7,9 @@ import Foundation
 /// last attempt, take its latest ≤ `window` seconds of solo speech, compute a WeSpeaker voiceprint and
 /// match it against the saved people (cosine ≥ threshold → a match).
 ///
-/// Names improve over the session rather than flicker (`decide`): a match sets the name; a match to
-/// someone else replaces it only when it is clearly better; an attempt below the threshold leaves the
-/// current name alone. Every attempt is logged with its scores.
+/// Names improve over the session rather than flicker (`decide`): a clear match sets the name; a match
+/// to someone else replaces it only when it is clearly better; one weak attempt leaves it alone, two
+/// clearly low ones in a row make the speaker unknown again. Every attempt is logged with its scores.
 ///
 /// Only the last `bufferSeconds` of audio are kept; a speaker's newest speech is always recent, so
 /// that is enough.
@@ -41,23 +41,53 @@ public actor LiveNamer {
         public let seconds: Double
     }
 
-    /// The name a live speaker carries after an attempt. Pure logic.
-    /// - No match (best score below the threshold) keeps the current name: one weak attempt (a cough,
-    ///   crosstalk, a short window) must not erase a name recognized before.
-    /// - A match names a speaker who has no name yet.
-    /// - A match to someone else replaces the current name only when it is confident: the new person
-    ///   beats the current one by at least `switchMargin` in this attempt. Windows that straddle a
-    ///   turn change (the live labels lag the voices by a few hundred ms) score both people high,
-    ///   e.g. 0.78 vs 0.52; clean windows separate them by 0.4 or more.
-    public static func decide(current: String?, match: VoiceprintMatcher.Match, scores: [String: Double],
-                              switchMargin: Double = LiveNamer.defaultSwitchMargin) -> String? {
-        guard let new = match.name, let score = match.score else { return current }
-        guard let current, current != new else { return new }
-        return score - (scores[current] ?? -1) >= switchMargin ? new : current
+    /// A live speaker's naming state: the name shown and how many attempts in a row have scored
+    /// that person clearly low.
+    public struct NameState: Sendable, Equatable {
+        public var name: String?
+        public var misses: Int
+
+        public init(name: String? = nil, misses: Int = 0) {
+            self.name = name
+            self.misses = misses
+        }
+    }
+
+    /// The naming state after an attempt. Pure logic.
+    /// - First name: the best person must reach the threshold and beat the runner-up (if any) by at
+    ///   least `firstMargin`, so an ambiguous window does not name anyone.
+    /// - Same person matched again: kept, misses reset.
+    /// - Another person matched: replaces the name only when they beat the current person by at least
+    ///   `switchMargin` in this attempt. Windows that straddle a turn change (the live labels lag the
+    ///   voices by a few hundred ms) score both people high, e.g. 0.78 vs 0.52; clean windows
+    ///   separate them by 0.4 or more.
+    /// - Otherwise the name stays, unless the current person scored below `threshold − switchMargin`
+    ///   in `missesToClear` attempts in a row: then the speaker is unknown again. One weak attempt (a
+    ///   cough, crosstalk) never erases a name, but a wrong name does not stick for the whole session.
+    public static func decide(_ state: NameState, match: VoiceprintMatcher.Match, scores: [String: Double],
+                              threshold: Double = VoiceprintMatcher.defaultThreshold,
+                              switchMargin: Double = LiveNamer.defaultSwitchMargin,
+                              firstMargin: Double = LiveNamer.defaultFirstMargin,
+                              missesToClear: Int = LiveNamer.defaultMissesToClear) -> NameState {
+        guard let current = state.name else {
+            guard let new = match.name, let score = match.score else { return state }
+            let runnerUp = scores.filter { $0.key != new }.values.max()
+            let clear = runnerUp.map { score - $0 >= firstMargin } ?? true
+            return clear ? NameState(name: new) : state
+        }
+        if let new = match.name, let score = match.score {
+            if new == current { return NameState(name: current) }
+            if score - (scores[current] ?? -1) >= switchMargin { return NameState(name: new) }
+        }
+        guard (scores[current] ?? -1) < threshold - switchMargin else { return NameState(name: current) }
+        let misses = state.misses + 1
+        return misses >= missesToClear ? NameState() : NameState(name: current, misses: misses)
     }
 
     /// See `decide`; set from replays of real sessions (live-replay).
     public static let defaultSwitchMargin = 0.3
+    public static let defaultFirstMargin = 0.1
+    public static let defaultMissesToClear = 2
 
     private var extractor: (any VoiceprintExtractor)?
     private let gallery: [String: [Float]]
@@ -72,7 +102,9 @@ public actor LiveNamer {
     /// Session time of `buffer[0]`.
     private var bufferStart = 0.0
     private var attemptedAt: [String: Double] = [:]
-    public private(set) var names: [String: String] = [:]
+    private var states: [String: NameState] = [:]
+    /// Live label → current name.
+    public var names: [String: String] { states.compactMapValues(\.name) }
     public private(set) var attempts: [Attempt] = []
 
     public init(gallery: [String: [Float]], extractor: any VoiceprintExtractor = WeSpeakerVoiceprintExtractor(computeUnits: .cpuAndNeuralEngine),
@@ -136,8 +168,10 @@ public actor LiveNamer {
             let c = (clock.now - start).components
             let seconds = Double(c.seconds) + Double(c.attoseconds) / 1e18
             let scores = gallery.mapValues { VoiceprintMatcher.cosine(vp, $0) }
-            let name = Self.decide(current: names[speaker], match: match, scores: scores, switchMargin: switchMargin)
-            names[speaker] = name
+            let state = Self.decide(states[speaker] ?? NameState(), match: match, scores: scores,
+                                    threshold: threshold, switchMargin: switchMargin)
+            states[speaker] = state
+            let name = state.name
             let bestName = scores.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
             attempts.append(Attempt(speaker: speaker, at: bufferStart + Double(buffer.count) / sampleRate,
                                     audioSeconds: Double(audio.count) / sampleRate, best: bestName,

@@ -6,6 +6,9 @@ import Observation
 @Observable
 final class SamplePlayer {
     private(set) var playingID: String?
+    /// A short message for the screen (e.g. playback refused while recording); clears itself.
+    private(set) var notice: String?
+    private var noticeTask: Task<Void, Never>?
     private var player: AVAudioPlayer?
     private var stopTask: Task<Void, Never>?
 
@@ -20,7 +23,10 @@ final class SamplePlayer {
         }
         stop()
         // Never touch the audio session while a recording owns it.
-        guard !AudioCapture.isRunning else { return }
+        guard !AudioCapture.isRunning else {
+            show("Can't play while recording")
+            return
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             previous = (session.category, session.mode, session.categoryOptions)
@@ -39,6 +45,15 @@ final class SamplePlayer {
         } catch {
             playingID = nil
             restoreSession()
+        }
+    }
+
+    private func show(_ message: String) {
+        notice = message
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { self?.notice = nil }
         }
     }
 

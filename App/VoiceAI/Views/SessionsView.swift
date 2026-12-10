@@ -98,10 +98,11 @@ enum LiveEngineChoice {
         return engine == .default ? base + " · recommended" : base
     }
 
-    /// The stored choice; values saved by earlier versions ("lseend", "sortformer") still work.
+    /// The stored choice. Earlier versions stored "lseend" for LS-EEND DIHARD III ("sortformer" is
+    /// still a valid id); anything unknown falls back to the default.
     static func engine(stored: String) -> LiveDiarizer.Engine {
-        if let e = LiveDiarizer.Engine(id: stored) { return e }
-        return stored == "sortformer" ? .sortformer : .default
+        if stored == "lseend" { return .lseend(.dihard3) }
+        return LiveDiarizer.Engine(id: stored) ?? .default
     }
 }
 

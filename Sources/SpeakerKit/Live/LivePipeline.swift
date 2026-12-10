@@ -151,6 +151,9 @@ public actor LivePipeline {
         // Caption delays: words as the tracker last saw them (the flush below is not on screen).
         latency.captionDelays += delays.finish(words)
         if let flushed = try? await captioner.flush() { words = flushed }
+        // Speakers that first appear in this final flush (their speech was still in the model's
+        // look-ahead at Stop) stay unnamed in the live result: naming only runs while recording.
+        // The careful pass names them.
         if let final = try? await diarizer.finish() { segments = final }
 
         // What was on screen, plus words decoded only now (tagged with the final live segments,

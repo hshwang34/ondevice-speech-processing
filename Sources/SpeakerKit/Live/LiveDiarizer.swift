@@ -119,10 +119,12 @@ public actor LiveDiarizer {
     /// Feeds 16 kHz mono samples; true when the model produced new frames.
     public func append(_ samples: [Float]) throws -> Bool {
         guard let ops else { throw DiarizerError.notPrepared }
-        receivedSamples += samples.count
         let input = try resampler?.convert(samples, sampleRate: StreamConverter.defaultOutputRate) ?? samples
+        // Counted only once the audio is in the model (or held by the resampler), so segments are never
+        // clipped to audio that failed to go in.
+        if !input.isEmpty { try ops.add(input) }
+        receivedSamples += samples.count
         guard !input.isEmpty else { return false }
-        try ops.add(input)
         return try ops.process()
     }
 

@@ -60,7 +60,9 @@ final class RecordingController {
         snapshot = nil
         liveError = nil
         droppedAudioSeconds = 0
+        AudioCapture.reserve(true)
         guard await AudioCapture.requestPermission() else {
+            AudioCapture.reserve(false)
             state = .failed(AudioCapture.CaptureError.permissionDenied.localizedDescription)
             return
         }
@@ -112,6 +114,7 @@ final class RecordingController {
             await startedCapture?.stop()
             _ = await pipeline.stop()
             await pipeline.cleanup()
+            AudioCapture.reserve(false)
             // Don't leave an empty session behind.
             if let session {
                 try? FileManager.default.removeItem(at: session.audioURL)
@@ -141,6 +144,7 @@ final class RecordingController {
         clock = nil
         snapshot = nil
         await capture.stop()
+        AudioCapture.reserve(false)
         let live = await pipeline.stop()
         liveError = live.error
         droppedAudioSeconds = capture.droppedSeconds

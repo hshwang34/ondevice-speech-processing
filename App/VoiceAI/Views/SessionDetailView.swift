@@ -46,6 +46,17 @@ struct SessionDetailView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let notice = player.notice {
+                Text(notice)
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.thinMaterial, in: Capsule())
+                    .padding(.bottom, 24)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.default, value: player.notice)
         .task(id: session.finalWordsJSON) { load() }
         .onDisappear { player.stop() }
     }

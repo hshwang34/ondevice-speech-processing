@@ -46,22 +46,41 @@ private func seg(_ speaker: String, _ start: Double, _ end: Double) -> SpeakerSe
 
 // MARK: - Live naming decisions
 
-@Test func weakAttemptKeepsTheCurrentName() {
-    #expect(LiveNamer.decide(current: "A", match: .init(name: nil, score: 0.31), scores: ["A": 0.31, "B": 0.1]) == "A")
-    #expect(LiveNamer.decide(current: nil, match: .init(name: nil, score: 0.31), scores: ["A": 0.31]) == nil)
+private func decide(_ name: String?, _ misses: Int = 0, match: String?, _ scores: [String: Double]) -> LiveNamer.NameState {
+    let best = scores.max { $0.value < $1.value }
+    return LiveNamer.decide(.init(name: name, misses: misses), match: .init(name: match, score: best?.value),
+                            scores: scores)
 }
 
-@Test func firstMatchNamesTheSpeaker() {
-    #expect(LiveNamer.decide(current: nil, match: .init(name: "A", score: 0.55), scores: ["A": 0.55, "B": 0.5]) == "A")
+@Test func weakAttemptKeepsTheCurrentName() {
+    #expect(decide("A", match: nil, ["A": 0.31, "B": 0.1]) == .init(name: "A"))
+    #expect(decide(nil, match: nil, ["A": 0.31]) == .init())
+}
+
+@Test func firstMatchNamesTheSpeakerOnlyWhenItBeatsTheRunnerUp() {
+    #expect(decide(nil, match: "A", ["A": 0.62, "B": 0.5]).name == "A")
+    #expect(decide(nil, match: "A", ["A": 0.55, "B": 0.5]).name == nil)  // ambiguous: 0.05 apart
+    #expect(decide(nil, match: "A", ["A": 0.55]).name == "A")  // nobody to compare with
 }
 
 @Test func switchingToSomeoneElseNeedsAClearMargin() {
     // A window straddling a turn change: both people score high (replayed session A13C, t ≈ 52 s).
-    #expect(LiveNamer.decide(current: "Nara", match: .init(name: "Jacob", score: 0.78),
-                             scores: ["Jacob": 0.78, "Nara": 0.52]) == "Nara")
+    #expect(decide("Nara", match: "Jacob", ["Jacob": 0.78, "Nara": 0.52]).name == "Nara")
     // A clean window of the other person.
-    #expect(LiveNamer.decide(current: "Nara", match: .init(name: "Jacob", score: 0.83),
-                             scores: ["Jacob": 0.83, "Nara": 0.43]) == "Jacob")
+    #expect(decide("Nara", match: "Jacob", ["Jacob": 0.83, "Nara": 0.43]).name == "Jacob")
+}
+
+@Test func twoClearlyLowAttemptsInARowMakeTheSpeakerUnknownAgain() {
+    // Below threshold − margin (0.2) once: kept, one miss.
+    let once = decide("A", match: nil, ["A": 0.1, "B": 0.3])
+    #expect(once == .init(name: "A", misses: 1))
+    // Twice in a row: unknown.
+    #expect(decide("A", once.misses, match: nil, ["A": 0.15, "B": 0.3]) == .init())
+    // A middling score (≥ 0.2) in between resets the count.
+    #expect(decide("A", 1, match: nil, ["A": 0.35, "B": 0.3]) == .init(name: "A"))
+    // A match to someone else that is not clear enough still counts as a miss for the current name.
+    #expect(decide("A", 1, match: "B", ["A": 0.15, "B": 0.52]) == .init(name: "B"))
+    #expect(decide("A", 1, match: "B", ["A": 0.3, "B": 0.55]) == .init(name: "A"))
 }
 
 /// Voiceprint from the sign of the audio: > 0.5 → person A, < −0.5 → person B, else nobody.
