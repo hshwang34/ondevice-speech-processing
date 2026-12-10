@@ -1,3 +1,4 @@
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -11,13 +12,15 @@ public enum DiarizerFactory {
     ///     embedding and are dropped (FluidAudio default 1.0 s), which removes most short replies.
     ///   - numSpeakers: pyannote only. Known speaker count, passed to clustering so quiet speakers
     ///     are not merged into louder ones. Other diarizers ignore it.
-    public static func make(_ name: String, minSegmentDuration: Double? = nil, numSpeakers: Int? = nil) -> (any Diarizer)? {
+    ///   - computeUnits: pyannote only. nil keeps FluidAudio's default (all units).
+    public static func make(_ name: String, minSegmentDuration: Double? = nil, numSpeakers: Int? = nil,
+                            computeUnits: MLComputeUnits? = nil) -> (any Diarizer)? {
         switch name {
         case "pyannote":
             var config = OfflineDiarizerConfig.default
             if let m = minSegmentDuration { config.embedding.minSegmentDurationSeconds = m }
             if let n = numSpeakers { config.clustering.numSpeakers = n }
-            return PyannoteOfflineDiarizer(config: config)
+            return PyannoteOfflineDiarizer(config: config, computeUnits: computeUnits)
         case "sortformer": return EndToEndDiarizer(.sortformer)
         case "lseend-ami": return EndToEndDiarizer(.lseend(.ami))
         case "lseend-callhome": return EndToEndDiarizer(.lseend(.callhome))

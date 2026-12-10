@@ -1,0 +1,45 @@
+# XcodeGen spec. Regenerate the project after editing: `cd App && xcodegen`.
+name: VoiceAI
+options:
+  bundleIdPrefix: com.hshwang
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  SpeakerKit:
+    path: ..
+settings:
+  base:
+    DEVELOPMENT_TEAM: V56DG94ZL5
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  VoiceAI:
+    type: application
+    platform: iOS
+    sources:
+      - path: VoiceAI
+    dependencies:
+      - package: SpeakerKit
+        product: SpeakerKit
+    info:
+      path: VoiceAI/Info.plist
+      properties:
+        CFBundleDisplayName: VoiceAI
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSMicrophoneUsageDescription: VoiceAI listens to the conversation to show live captions and who is speaking. Audio stays on this iPhone.
+        UIBackgroundModes: [audio]
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hshwang.voiceai
+        PRODUCT_NAME: VoiceAI
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_PREVIEWS: YES

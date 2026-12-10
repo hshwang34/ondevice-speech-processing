@@ -1,3 +1,4 @@
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -12,8 +13,12 @@ public final class ParakeetTranscriber: Transcriber {
     /// which is what makes this class safe to share across tasks.
     private let manager = AsrManager(config: .default)
 
-    public init(version: AsrModelVersion = .ultra) {
+    private let computeUnits: MLComputeUnits?
+
+    /// - Parameter computeUnits: nil keeps FluidAudio's defaults.
+    public init(version: AsrModelVersion = .ultra, computeUnits: MLComputeUnits? = nil) {
         self.version = version
+        self.computeUnits = computeUnits
     }
 
     public var name: String { "parakeet-\(version)" }
@@ -21,7 +26,14 @@ public final class ParakeetTranscriber: Transcriber {
     public func prepare() async throws {
         // First run downloads from Hugging Face into FluidAudio's cache, then Core ML compiles
         // the models for this machine's Neural Engine. Later runs load from cache.
-        let models = try await AsrModels.downloadAndLoad(version: version)
+        var configuration: MLModelConfiguration?
+        if let computeUnits {
+            let c = MLModelConfiguration()
+            c.computeUnits = computeUnits
+            configuration = c
+        }
+        let models = try await AsrModels.downloadAndLoad(configuration: configuration, version: version,
+                                                         encoderComputeUnits: computeUnits)
         try await manager.loadModels(models)
     }
 
