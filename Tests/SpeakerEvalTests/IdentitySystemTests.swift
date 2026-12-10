@@ -98,3 +98,33 @@ struct IdentitySystemTests {
         #expect(r.added.isEmpty); #expect(r.skippedUnmapped == 0); #expect(r.skippedAlreadyKnown == 0)
     }
 }
+
+@Suite("Learning summary")
+struct LearningSummaryTests {
+    private typealias L = IdentityReport.System.Learning
+    private let meetings = ["S1a", "S1b", "S1c", "S1d"]
+
+    @Test func everyoneNamedByTheLastLearnedMeeting() {
+        let learned = [IdentityReport.System.Learned(person: "C", meeting: "S1b", detected: "1", soloSeconds: 20),
+                       IdentityReport.System.Learned(person: "D", meeting: "S1c", detected: "2", soloSeconds: 15)]
+        let s = L.summarize(series: "S1", meetings: meetings, everyone: ["A", "B", "C", "D"], enrolled: ["A", "B"],
+                            learned: learned, skippedUnmapped: 1, skippedAlreadyKnown: 2)
+        #expect(s.namedAfter == ["A": "S1a", "B": "S1a", "C": "S1b", "D": "S1c"])
+        #expect(s.everyoneNamedBy == "S1c")
+        #expect(s.neverNamed.isEmpty)
+    }
+
+    @Test func someoneNeverNamedLeavesEveryoneNamedByNil() {
+        let s = L.summarize(series: "S1", meetings: meetings, everyone: ["A", "B", "C"], enrolled: ["A", "B"],
+                            learned: [], skippedUnmapped: 0, skippedAlreadyKnown: 0)
+        #expect(s.everyoneNamedBy == nil)
+        #expect(s.neverNamed == ["C"])
+        #expect(s.namedAfter == ["A": "S1a", "B": "S1a"])
+    }
+
+    @Test func allEnrolledIsNamedByMeetingA() {
+        let s = L.summarize(series: "S1", meetings: meetings, everyone: ["A"], enrolled: ["A"],
+                            learned: [], skippedUnmapped: 0, skippedAlreadyKnown: 0)
+        #expect(s.everyoneNamedBy == "S1a")
+    }
+}

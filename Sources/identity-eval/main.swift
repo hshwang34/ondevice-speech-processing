@@ -9,7 +9,7 @@ usage: identity-eval oracle [--data data/ami] [--audio audio] [--out output/iden
 [--threshold 0.5] [--enroll-seconds 30] [--max-clips 50] [--series IS1009,ES2004,TS3003,EN2002]
        identity-eval system --diarizer <\(DiarizerFactory.names.joined(separator: "|"))|oracle> [--cache output/bench] \
 [--gallery series|all] [--data data/ami] [--audio audio] [--out output/identity] [--threshold 0.5] \
-[--enroll-seconds 30] [--series IS1009,ES2004,TS3003,EN2002]
+[--enroll-seconds 30] [--series IS1009,ES2004,TS3003,EN2002] [--learn] [--speakers reference|<N>]
 """
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -22,11 +22,15 @@ args.removeFirst()
 let common: Set<String> = ["data", "audio", "out", "threshold", "enroll-seconds", "series"]
 let allowed: Set<String> = mode == "oracle"
     ? common.union(["max-clips"])
-    : common.union(["diarizer", "cache", "gallery"])
+    : common.union(["diarizer", "cache", "gallery", "speakers"])
 
 var options: [String: String] = [:]
 var it = args.makeIterator()
 while let flag = it.next() {
+    if flag == "--learn" && mode == "system" {
+        options["learn"] = "yes"
+        continue
+    }
     guard flag.hasPrefix("--"), let value = it.next() else {
         print(usage)
         exit(64)
@@ -60,13 +64,33 @@ if mode == "system" {
         FileHandle.standardError.write(Data("error: unknown diarizer '\(diarizer)' (use \(DiarizerFactory.names.joined(separator: ", ")), or oracle)\n".utf8))
         exit(64)
     }
+    let learn = options["learn"] != nil
+    if learn && gallery == "all" {
+        FileHandle.standardError.write(Data("error: --learn works with --gallery series only\n".utf8))
+        exit(64)
+    }
+    var hint: SystemHarness.SpeakerHint?
+    if let value = options["speakers"] {
+        if value == "reference" {
+            hint = .reference
+        } else if let n = Int(value), n > 0 {
+            hint = .fixed(n)
+        } else {
+            FileHandle.standardError.write(Data("error: --speakers takes 'reference' or a positive number, got '\(value)'\n".utf8))
+            exit(64)
+        }
+        if diarizer == SystemHarness.oracleName {
+            FileHandle.standardError.write(Data("error: --speakers does not apply to --diarizer oracle (it already uses the reference)\n".utf8))
+            exit(64)
+        }
+    }
     let system = SystemHarness.Config(
         dataDir: URL(fileURLWithPath: options["data"] ?? "data/ami"),
         audioDir: URL(fileURLWithPath: options["audio"] ?? "audio"),
         outDir: URL(fileURLWithPath: options["out"] ?? "output/identity"),
         cacheDir: URL(fileURLWithPath: options["cache"] ?? "output/bench"),
         diarizer: diarizer, threshold: threshold, enrollSeconds: enrollSeconds,
-        allGalleries: gallery == "all", series: seriesList)
+        allGalleries: gallery == "all", series: seriesList, learn: learn, speakers: hint)
     do {
         try await SystemHarness.run(system)
     } catch {

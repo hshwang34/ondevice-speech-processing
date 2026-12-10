@@ -22,6 +22,39 @@ enum SystemHarness {
         /// Match against every series' gallery instead of only the meeting's own series.
         let allGalleries: Bool
         let series: [String]
+        /// Add people the gallery missed after each meeting, for the next meeting on (needs the series gallery).
+        let learn: Bool
+        /// Speaker-count hint for the diarizer; nil = let it decide.
+        let speakers: SpeakerHint?
+    }
+
+    /// How the diarizer is told how many speakers there are.
+    enum SpeakerHint {
+        /// The number of distinct speakers in the meeting's reference RTTM.
+        case reference
+        case fixed(Int)
+
+        /// Subfolder of the cache root: `<diarizer>`, `<diarizer>-known-count`, or `<diarizer>-n<N>`.
+        func cacheName(_ diarizer: String) -> String {
+            switch self {
+            case .reference: return "\(diarizer)-known-count"
+            case .fixed(let n): return "\(diarizer)-n\(n)"
+            }
+        }
+
+        /// Report value and file-name suffix.
+        var label: String {
+            switch self {
+            case .reference: return "reference"
+            case .fixed(let n): return String(n)
+            }
+        }
+        var fileSuffix: String {
+            switch self {
+            case .reference: return "_kc"
+            case .fixed(let n): return "_n\(n)"
+            }
+        }
     }
 
     static let oracleName = "oracle"
@@ -35,7 +68,8 @@ enum SystemHarness {
     static func diarize(_ c: Config) async throws -> [String: [SpeakerSegment]] {
         var out: [String: [SpeakerSegment]] = [:]
         // Created only when some meeting has no cache; released when this function returns.
-        var diarizer: (any Diarizer)?
+        // One per speaker count, since a hint is fixed when the diarizer is made.
+        var diarizers: [Int?: any Diarizer] = [:]
         let loader = AudioLoader()
         for series in c.series {
             for suffix in ["a"] + testSuffixes {
@@ -44,7 +78,8 @@ enum SystemHarness {
                     out[meeting] = try RTTM.load(c.dataDir.appendingPathComponent("\(meeting).rttm"))
                     continue
                 }
-                let dir = c.cacheDir.appendingPathComponent(c.diarizer).appendingPathComponent("\(meeting).Mix-Headset")
+                let cacheName = c.speakers?.cacheName(c.diarizer) ?? c.diarizer
+                let dir = c.cacheDir.appendingPathComponent(cacheName).appendingPathComponent("\(meeting).Mix-Headset")
                 let file = dir.appendingPathComponent("diarization.json")
                 if FileManager.default.fileExists(atPath: file.path) {
                     do {
@@ -56,18 +91,26 @@ enum SystemHarness {
                     log("[\(meeting)] cached \(file.path)")
                     continue
                 }
-                if diarizer == nil {
-                    guard let made = DiarizerFactory.make(c.diarizer) else {
+                var count: Int?
+                switch c.speakers {
+                case .reference?:
+                    let reference = try RTTM.load(c.dataDir.appendingPathComponent("\(meeting).rttm"))
+                    count = Set(reference.map(\.speaker)).count
+                case .fixed(let n)?: count = n
+                case nil: break
+                }
+                if diarizers[count] == nil {
+                    guard let made = DiarizerFactory.make(c.diarizer, numSpeakers: count) else {
                         throw CocoaError(.fileReadUnknown, userInfo: [
                             NSLocalizedDescriptionKey: "unknown diarizer '\(c.diarizer)' (use \(DiarizerFactory.names.joined(separator: ", ")), or \(oracleName))"])
                     }
                     log("loading \(made.name)…")
                     try await made.prepare()
-                    diarizer = made
+                    diarizers[count] = made
                 }
-                log("[\(meeting)] diarizing (no cache)")
+                log("[\(meeting)] diarizing (no cache\(count.map { ", \($0) speakers" } ?? ""))")
                 let audio = try loader.load(c.audioDir.appendingPathComponent("\(meeting).Mix-Headset.wav"))
-                let result = try await diarizer!.diarize(audio)
+                let result = try await diarizers[count]!.diarize(audio)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -139,11 +182,22 @@ enum SystemHarness {
 
         // Test meetings b-d.
         var meetings: [IdentityReport.System.Meeting] = []
+        var learning: [IdentityReport.System.Learning] = []
         for series in c.series {
-            let gallery = c.allGalleries ? combined : (galleries[series] ?? [:])
-            let enrolled = Set(gallery.keys)
+            // A person learned after a meeting joins `seriesGallery` only after that meeting is scored.
+            var seriesGallery = galleries[series] ?? [:]
+            let enrolledAtStart = Set(seriesGallery.keys)
+            var everyone = enrolledAtStart
+            var learnedHere: [IdentityReport.System.Learned] = []
+            var skippedUnmapped = 0, skippedAlreadyKnown = 0
+            if c.learn {
+                let first = try RTTM.load(c.dataDir.appendingPathComponent("\(series)a.rttm"))
+                everyone.formUnion(first.map(\.speaker))
+            }
             for suffix in testSuffixes {
                 let meeting = "\(series)\(suffix)"
+                let gallery = c.allGalleries ? combined : seriesGallery
+                let enrolled = Set(gallery.keys)
                 let reference = try RTTM.load(c.dataDir.appendingPathComponent("\(meeting).rttm"))
                 let uem = try UEM.load(c.dataDir.appendingPathComponent("\(meeting).uem"), meeting: meeting)
                 let audio = try loader.load(c.audioDir.appendingPathComponent("\(meeting).Mix-Headset.wav"))
@@ -175,6 +229,30 @@ enum SystemHarness {
                     plainStrict: plain, decisions: decisions, outcomeCounts: counts)
                 meetings.append(m)
                 print(line(m))
+
+                if c.learn {
+                    everyone.formUnion(people)
+                    let regions = SoloSpeech.regions(segments, uem: uem)
+                    let solo = regions.mapValues { $0.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
+                    let result = IdentitySystem.learn(decisions: decisions, soloSeconds: solo, voiceprints: prints,
+                                                      gallery: seriesGallery)
+                    seriesGallery.merge(result.added) { old, _ in old }
+                    skippedUnmapped += result.skippedUnmapped
+                    skippedAlreadyKnown += result.skippedAlreadyKnown
+                    for l in result.learned {
+                        learnedHere.append(.init(person: l.person, meeting: meeting, detected: l.detected, soloSeconds: l.soloSeconds))
+                    }
+                    if !result.learned.isEmpty {
+                        print("  learned: " + result.learned.map {
+                            String(format: "%@ (from %@, %.1f s solo)", $0.person, $0.detected, $0.soloSeconds)
+                        }.joined(separator: ", "))
+                    }
+                }
+            }
+            if c.learn {
+                learning.append(.summarize(
+                    series: series, meetings: (["a"] + testSuffixes).map { "\(series)\($0)" }, everyone: everyone, enrolled: enrolledAtStart,
+                    learned: learnedHere, skippedUnmapped: skippedUnmapped, skippedAlreadyKnown: skippedAlreadyKnown))
             }
         }
 
@@ -189,6 +267,8 @@ enum SystemHarness {
         print("pooled: identity \(pct(pooledStrict.rate)) strict / \(pct(pooledGenerous.rate)) generous, "
               + "plain DER \(pct(pooledPlain.rate)) strict, \(counts(pooledCounts))")
 
+        if c.learn { print(learningSummary(learning)) }
+
         let notes = [
             "Thresholds and EER were measured on the same \(c.series.count) series they report on, so they are optimistic for unseen speakers.",
             "Identity error counts named time attributed to the wrong person; new-k labels may map only onto never-enrolled people.",
@@ -197,15 +277,30 @@ enum SystemHarness {
             settings: .init(diarizer: c.diarizer, threshold: c.threshold, enrollSeconds: c.enrollSeconds,
                             gallery: c.allGalleries ? "all" : "series", extractor: extractor.name, series: c.series,
                             enrollmentMethod: OracleHarness.enrollmentMethod,
-                            cacheDir: c.diarizer == oracleName ? nil : c.cacheDir.path),
+                            cacheDir: c.diarizer == oracleName ? nil : c.cacheDir.path,
+                            learn: c.learn, speakers: c.speakers?.label),
             enrollment: enrollment, meetings: meetings, pooledIdentityStrict: pooledStrict,
-            pooledIdentityGenerous: pooledGenerous, pooledPlainStrict: pooledPlain, pooledOutcomeCounts: pooledCounts, notes: notes)
+            pooledIdentityGenerous: pooledGenerous, pooledPlainStrict: pooledPlain, pooledOutcomeCounts: pooledCounts, notes: notes,
+            learning: c.learn ? learning : nil)
         try FileManager.default.createDirectory(at: c.outDir, withIntermediateDirectories: true)
-        let name = String(format: "identity_eval_system_%@_%@_t%.2f.json",
-                          c.diarizer, c.allGalleries ? "all" : "series", c.threshold)
+        let name = String(format: "identity_eval_system_%@_%@_t%.2f", c.diarizer, c.allGalleries ? "all" : "series", c.threshold)
+            + (c.learn ? "_learn" : "") + (c.speakers?.fileSuffix ?? "") + ".json"
         let out = c.outDir.appendingPathComponent(name)
         try report.write(to: out)
         print("wrote \(out.path)")
+    }
+
+    /// Pooled over series: how many people the gallery could name after each meeting, and who never got named.
+    private static func learningSummary(_ learning: [IdentityReport.System.Learning]) -> String {
+        var counts: [String: Int] = [:]
+        var never: [String] = []
+        for l in learning {
+            for (_, meeting) in l.namedAfter { counts[String(meeting.last ?? "?"), default: 0] += 1 }
+            never += l.neverNamed.map { "\(l.series)/\($0)" }
+        }
+        let named = ["a"] + testSuffixes
+        return "named after " + named.map { "\($0) \(counts[$0] ?? 0)" }.joined(separator: " / ")
+            + ", never named \(never.count)" + (never.isEmpty ? "" : " (\(never.sorted().joined(separator: ", ")))")
     }
 
     private static func pct(_ v: Double) -> String { String(format: "%.1f%%", v * 100) }
