@@ -7,7 +7,7 @@ struct SessionsView: View {
     @Environment(\.modelContext) private var context
     @Environment(RecordingController.self) private var recorder
     @Query(sort: \Session.date, order: .reverse) private var sessions: [Session]
-    @AppStorage("liveDiarizer") private var liveDiarizer = LiveEngineChoice.lseend.rawValue
+    @AppStorage("liveDiarizer") private var liveDiarizer = LiveDiarizer.Engine.default.id
     @State private var path: [UUID] = []
     @State private var recording = false
 
@@ -36,7 +36,7 @@ struct SessionsView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
                         Picker("Live speakers", selection: $liveDiarizer) {
-                            ForEach(LiveEngineChoice.allCases) { Text($0.title).tag($0.rawValue) }
+                            ForEach(LiveDiarizer.Engine.all, id: \.id) { Text(LiveEngineChoice.title($0)).tag($0.id) }
                         }
                     } label: {
                         Label("Live speaker model", systemImage: "slider.horizontal.3")
@@ -59,8 +59,9 @@ struct SessionsView: View {
             } message: {
                 Text(recorder.notice ?? "")
             }
+            .onAppear { liveDiarizer = LiveEngineChoice.engine(stored: liveDiarizer).id }  // migrate old values
             .fullScreenCover(isPresented: $recording, onDismiss: openLastSession) {
-                RecordView(engine: (LiveEngineChoice(rawValue: liveDiarizer) ?? .lseend).engine)
+                RecordView(engine: LiveEngineChoice.engine(stored: liveDiarizer))
             }
         }
     }
@@ -83,22 +84,25 @@ struct SessionsView: View {
     }
 }
 
-/// The live speaker model to use, stored in settings.
-enum LiveEngineChoice: String, CaseIterable, Identifiable {
-    case lseend, sortformer
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .lseend: "LS-EEND (up to 10 speakers)"
-        case .sortformer: "Sortformer (up to 4 speakers)"
+/// The live speaker model to use, stored in settings by `LiveDiarizer.Engine.id`.
+enum LiveEngineChoice {
+    static func title(_ engine: LiveDiarizer.Engine) -> String {
+        let base: String
+        switch engine {
+        case .lseend(.dihard3): base = "LS-EEND DIHARD III"
+        case .lseend(.ami): base = "LS-EEND AMI (meetings)"
+        case .lseend(.callhome): base = "LS-EEND CALLHOME (phone calls)"
+        case .lseend(.dihard2): base = "LS-EEND DIHARD II"
+        case .sortformer: base = "Sortformer (up to 4 speakers)"
         }
+        return engine == .default ? base + " · recommended" : base
     }
-    var engine: LiveDiarizer.Engine {
-        switch self {
-        case .lseend: .default
-        case .sortformer: .sortformer
-        }
+
+    /// The stored choice. Earlier versions stored "lseend" for LS-EEND DIHARD III ("sortformer" is
+    /// still a valid id); anything unknown falls back to the default.
+    static func engine(stored: String) -> LiveDiarizer.Engine {
+        if stored == "lseend" { return .lseend(.dihard3) }
+        return LiveDiarizer.Engine(id: stored) ?? .default
     }
 }
 

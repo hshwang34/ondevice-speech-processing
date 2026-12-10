@@ -29,7 +29,10 @@ final class RecordingController {
     private(set) var lastSessionID: UUID?
     /// Session currently recording or being processed; it can't be deleted.
     private(set) var activeSessionID: UUID?
+    /// A live model failure during the running session (shown on the record screen).
     private(set) var liveError: String?
+    /// Seconds of microphone audio that could not be converted in the running session.
+    private(set) var droppedAudioSeconds = 0.0
     /// Message to show once, e.g. that recording stopped early because the microphone was lost.
     var notice: String?
 
@@ -56,7 +59,10 @@ final class RecordingController {
         state = .preparing
         snapshot = nil
         liveError = nil
+        droppedAudioSeconds = 0
+        AudioCapture.reserve(true)
         guard await AudioCapture.requestPermission() else {
+            AudioCapture.reserve(false)
             state = .failed(AudioCapture.CaptureError.permissionDenied.localizedDescription)
             return
         }
@@ -75,10 +81,17 @@ final class RecordingController {
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.state == .recording else { return }
                     self.snapshot = snapshot
+                    if snapshot.error != self.liveError { self.liveError = snapshot.error }
                 }
             }
             let capture = AudioCapture()
             startedCapture = capture
+            capture.onAudioDropped = { [weak self] total in
+                Task { @MainActor in
+                    guard let self, self.generation == gen else { return }
+                    self.droppedAudioSeconds = total
+                }
+            }
             capture.onCaptureLost = { [weak self] reason in
                 Task { @MainActor in
                     guard let self, self.generation == gen, self.state == .recording, let ctx = self.context else { return }
@@ -101,6 +114,7 @@ final class RecordingController {
             await startedCapture?.stop()
             _ = await pipeline.stop()
             await pipeline.cleanup()
+            AudioCapture.reserve(false)
             // Don't leave an empty session behind.
             if let session {
                 try? FileManager.default.removeItem(at: session.audioURL)
@@ -130,8 +144,10 @@ final class RecordingController {
         clock = nil
         snapshot = nil
         await capture.stop()
+        AudioCapture.reserve(false)
         let live = await pipeline.stop()
-        liveError = await pipeline.lastError
+        liveError = live.error
+        droppedAudioSeconds = capture.droppedSeconds
         await pipeline.cleanup()
 
         session.duration = capture.writtenSeconds > 0 ? capture.writtenSeconds : live.latency.audioSeconds
@@ -140,7 +156,9 @@ final class RecordingController {
             audioSeconds: session.duration, liveCaptioner: live.captioner, liveDiarizer: live.diarizer,
             live: live.latency, liveLoadSeconds: live.loadSeconds, offlineStages: [],
             offlineDiarizerInternal: [:], offlineWallSeconds: nil,
-            settings: Self.settings(captureGapSeconds: live.captureGapSeconds)))
+            settings: Self.settings(captureGapSeconds: live.captureGapSeconds,
+                                    droppedAudioSeconds: droppedAudioSeconds)))
+        session.errorMessage = Self.liveWarning(liveError: liveError, droppedAudioSeconds: droppedAudioSeconds)
         session.status = .processing
         try? context.save()
     }
@@ -184,7 +202,7 @@ final class RecordingController {
             var timings = session.timings ?? SessionTimings(
                 audioSeconds: result.audioSeconds, liveCaptioner: "", liveDiarizer: session.liveDiarizer,
                 live: LatencyLog(), liveLoadSeconds: [:], offlineStages: [], offlineDiarizerInternal: [:],
-                offlineWallSeconds: nil, settings: Self.settings(captureGapSeconds: nil))
+                offlineWallSeconds: nil, settings: Self.settings(captureGapSeconds: nil, droppedAudioSeconds: nil))
             timings.audioSeconds = result.audioSeconds
             timings.offlineStages = result.stages
             timings.offlineDiarizerInternal = result.diarizerInternal
@@ -206,15 +224,16 @@ final class RecordingController {
                 if let updated = result.galleryUpdates[person.name] { person.vector = updated }
             }
             session.status = .done
-            session.errorMessage = nil
+            session.errorMessage = Self.liveWarning(session)
             finish(.idle)
         } catch is CancellationError {
             session.status = .processing
-            session.errorMessage = "The careful pass was stopped because the app ran out of background time. Tap Run careful pass to finish it."
-            finish(.failed(session.errorMessage!))
+            let message = "The careful pass was stopped because the app ran out of background time. Tap Run careful pass to finish it."
+            session.errorMessage = Self.joined(message, Self.liveWarning(session))
+            finish(.failed(message))
         } catch {
             session.status = .failed
-            session.errorMessage = error.localizedDescription
+            session.errorMessage = Self.joined(error.localizedDescription, Self.liveWarning(session))
             finish(.failed(error.localizedDescription))
         }
         try? context.save()
@@ -241,14 +260,37 @@ final class RecordingController {
     }
 
     /// Settings recorded with the timings, so exported numbers say how they were produced.
-    private static func settings(captureGapSeconds: Double?) -> [String: String] {
+    /// What went wrong while recording, kept on the session (nil when nothing did).
+    static func liveWarning(liveError: String?, droppedAudioSeconds: Double) -> String? {
+        var parts: [String] = []
+        if let liveError { parts.append(liveError) }
+        if droppedAudioSeconds > 0 {
+            parts.append(String(format: "%.1f s of microphone audio could not be converted and was replaced by silence.",
+                                droppedAudioSeconds))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The live warning of a stored session (its live result and recorded timings).
+    private static func liveWarning(_ session: Session) -> String? {
+        let dropped = session.timings?.settings?["droppedAudioSeconds"].flatMap(Double.init) ?? 0
+        return liveWarning(liveError: session.liveResult?.error, droppedAudioSeconds: dropped)
+    }
+
+    private static func joined(_ a: String, _ b: String?) -> String {
+        b.map { a + " " + $0 } ?? a
+    }
+
+    private static func settings(captureGapSeconds: Double?, droppedAudioSeconds: Double?) -> [String: String] {
         var s = [
             "liveComputeUnits": "captions, Sortformer, voiceprints: cpuAndNeuralEngine; LS-EEND: cpuOnly",
             "carefulPassComputeUnits": carefulPassComputeUnits,
             "liveCaptionChunk": "320ms",
             "nameThreshold": "\(VoiceprintMatcher.defaultThreshold)",
+            "liveNameSwitchMargin": "\(LiveNamer.defaultSwitchMargin)",
         ]
         if let captureGapSeconds { s["captureGapSeconds"] = String(format: "%.2f", captureGapSeconds) }
+        if let droppedAudioSeconds { s["droppedAudioSeconds"] = String(format: "%.2f", droppedAudioSeconds) }
         return s
     }
 

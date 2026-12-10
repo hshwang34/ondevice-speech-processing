@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SpeakerKit
 
 /// Microphone capture for a session.
@@ -48,7 +49,26 @@ final class AudioCapture: @unchecked Sendable {
     /// The session should be stopped and saved. The argument says why.
     var onCaptureLost: (@Sendable (String) -> Void)?
 
+    /// Called (on the consumer task) when a buffer could not be converted, with the total seconds
+    /// replaced by silence so far.
+    var onAudioDropped: (@Sendable (Double) -> Void)?
+
     private var finalSeconds = 0.0
+    private let dropped = OSAllocatedUnfairLock(initialState: 0.0)
+
+    /// Seconds of microphone audio that could not be converted and were written as silence.
+    var droppedSeconds: Double { dropped.withLock { $0 } }
+
+    /// True while a recording owns the audio session: from `reserve(true)` (the session starts
+    /// preparing) or `start` until `stop` finishes and the reservation is released. Other audio code
+    /// (sample playback) must leave the session alone meanwhile.
+    static var isRunning: Bool { running.withLock { $0 } || reserved.withLock { $0 } }
+    private static let running = OSAllocatedUnfairLock(initialState: false)
+    private static let reserved = OSAllocatedUnfairLock(initialState: false)
+
+    /// Claims (or releases) the audio session for a recording before the microphone starts, so
+    /// nothing else configures it while the live models load.
+    static func reserve(_ on: Bool) { reserved.withLock { $0 = on } }
 
     /// Seconds of 16 kHz audio written (final after `stop`).
     var writtenSeconds: Double { writer?.seconds ?? finalSeconds }
@@ -62,6 +82,7 @@ final class AudioCapture: @unchecked Sendable {
     func start(fileURL: URL, onSamples: @escaping SampleHandler) throws {
         guard AVAudioApplication.shared.recordPermission == .granted else { throw CaptureError.permissionDenied }
 
+        Self.running.withLock { $0 = true }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         try session.setActive(true)
@@ -74,10 +95,24 @@ final class AudioCapture: @unchecked Sendable {
         // change makes it start a fresh converter. End of stream is signalled only at Stop.
         let (stream, continuation) = AsyncStream.makeStream(of: Captured.self)
         input = continuation
+        let dropped = self.dropped
+        let onAudioDropped = self.onAudioDropped
         consumer = Task.detached(priority: .userInitiated) {
-            let converter = StreamConverter()
+            var converter = StreamConverter()
             for await buffer in stream {
-                let samples = (try? converter.convert(buffer.samples, sampleRate: buffer.rate)) ?? []
+                let samples: [Float]
+                do {
+                    samples = try converter.convert(buffer.samples, sampleRate: buffer.rate)
+                } catch {
+                    // Never drop a buffer silently: write the same duration of silence, so the WAV,
+                    // the sample clock and the live pass stay in step, count it, and start a fresh
+                    // converter (its filter state may be broken).
+                    let seconds = Double(buffer.samples.count) / buffer.rate
+                    samples = [Float](repeating: 0, count: Int((seconds * StreamConverter.defaultOutputRate).rounded()))
+                    let total = dropped.withLock { $0 += seconds; return $0 }
+                    onAudioDropped?(total)
+                    converter = StreamConverter()
+                }
                 writer.write(samples)
                 onSamples(samples, Double(buffer.samples.count) / buffer.rate, buffer.capturedAt)
             }
@@ -193,6 +228,7 @@ final class AudioCapture: @unchecked Sendable {
         finalSeconds = writer?.seconds ?? finalSeconds
         writer = nil  // releasing the AVAudioFile finalizes the WAV header
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.running.withLock { $0 = false }
     }
 }
 
@@ -221,7 +257,10 @@ final class SessionAudioWriter: @unchecked Sendable {
     var seconds: Double { lock.withLock { Double(frames) / 16_000 } }
 
     func write(_ samples: [Float]) {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
+        // An empty array has no base address (the copy below would crash); the converter returns
+        // one when it holds a whole buffer back as look-ahead, or after a conversion error.
+        guard !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
         else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
