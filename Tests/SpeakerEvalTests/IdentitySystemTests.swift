@@ -45,4 +45,56 @@ struct IdentitySystemTests {
             withoutVoiceprint: ["S3"])
         #expect(d.map(\.outcome) == [.wrongPerson, .strangerNamed, .noVoiceprint])
     }
+
+    private func newDecision(_ d: String, truth: String?) -> SpeakerDecision {
+        SpeakerDecision(detected: d, predicted: nil, bestScore: 0.1, truth: truth,
+                        outcome: .correctlyNew)
+    }
+
+    @Test func learnsUnenrolledPersonWithEnoughSolo() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S1", truth: "carol")],
+            soloSeconds: ["S1": 12], voiceprints: ["S1": [1, 0]], gallery: ["alice": [0, 1]])
+        #expect(r.added == ["carol": [1, 0]])
+        #expect(r.learned.map(\.person) == ["carol"]); #expect(r.learned[0].detected == "S1")
+        #expect(r.learned[0].soloSeconds == 12)
+        #expect(r.skippedUnmapped == 0); #expect(r.skippedAlreadyKnown == 0)
+    }
+
+    @Test func skipsBelowMinimumSolo() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S1", truth: "carol")],
+            soloSeconds: ["S1": 9], voiceprints: ["S1": [1, 0]], gallery: [:])
+        #expect(r.added.isEmpty); #expect(r.learned.isEmpty)
+    }
+
+    @Test func skipsAlreadyKnownAndCountsIt() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S1", truth: "alice")],
+            soloSeconds: ["S1": 30], voiceprints: ["S1": [1, 0]], gallery: ["alice": [0, 1]])
+        #expect(r.added.isEmpty); #expect(r.skippedAlreadyKnown == 1)
+    }
+
+    @Test func skipsUnmappedAndCountsIt() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S1", truth: nil)],
+            soloSeconds: ["S1": 30], voiceprints: ["S1": [1, 0]], gallery: [:])
+        #expect(r.added.isEmpty); #expect(r.skippedUnmapped == 1)
+    }
+
+    @Test func moreSoloSecondsWinsWhenTwoSpeakersMapToSamePerson() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S1", truth: "carol"), newDecision("S2", truth: "carol")],
+            soloSeconds: ["S1": 11, "S2": 20], voiceprints: ["S1": [1, 0], "S2": [0, 1]], gallery: [:])
+        #expect(r.added == ["carol": [0, 1]]); #expect(r.learned.map(\.detected) == ["S2"])
+    }
+
+    @Test func soloTieKeepsSmallerDetectedLabel() {
+        let r = IdentitySystem.learn(decisions: [newDecision("S2", truth: "carol"), newDecision("S1", truth: "carol")],
+            soloSeconds: ["S1": 15, "S2": 15], voiceprints: ["S1": [1, 0], "S2": [0, 1]], gallery: [:])
+        #expect(r.learned.map(\.detected) == ["S1"])
+    }
+
+    @Test func namedPredictionsAndNoVoiceprintAreNeverLearned() {
+        let named = SpeakerDecision(detected: "S1", predicted: "alice", bestScore: 0.9, truth: "carol", outcome: .wrongPerson)
+        let none = SpeakerDecision(detected: "S2", predicted: nil, bestScore: nil, truth: "dave", outcome: .noVoiceprint)
+        let r = IdentitySystem.learn(decisions: [named, none], soloSeconds: ["S1": 30, "S2": 30],
+            voiceprints: ["S1": [1, 0], "S2": [0, 1]], gallery: [:])
+        #expect(r.added.isEmpty); #expect(r.skippedUnmapped == 0); #expect(r.skippedAlreadyKnown == 0)
+    }
 }

@@ -27,6 +27,22 @@ public struct SpeakerDecision: Sendable, Encodable {
     /// The reference person this detected speaker maps to (DER optimal mapping); nil when it maps to nobody.
     public let truth: String?
     public let outcome: Outcome
+
+    public init(detected: String, predicted: String?, bestScore: Double?, truth: String?, outcome: Outcome) {
+        self.detected = detected
+        self.predicted = predicted
+        self.bestScore = bestScore
+        self.truth = truth
+        self.outcome = outcome
+    }
+}
+
+/// A person added to the gallery after a meeting, and the detected speaker whose voiceprint was used.
+public struct LearnedPerson: Sendable, Encodable {
+    public let person: String
+    public let detected: String
+    /// Seconds the speaker talked with nobody else speaking.
+    public let soloSeconds: Double
 }
 
 /// The "system" identity pipeline: match each detected speaker's voiceprint against the gallery,
@@ -94,5 +110,34 @@ public enum IdentitySystem {
             }
             return SpeakerDecision(detected: d, predicted: predicted, bestScore: scores[d], truth: truth, outcome: outcome)
         }
+    }
+
+    /// Simulates the user naming the people the app couldn't name, right after a meeting: each speaker
+    /// predicted "new" (`predicted == nil`, not `.noVoiceprint`) is added to the gallery under its truth name.
+    /// Skipped, not learned: no truth person (`skippedUnmapped`); a truth person already in `gallery`, as passed
+    /// in before this call (`skippedAlreadyKnown`); fewer than `minSoloSeconds` of solo speech or no voiceprint
+    /// (neither counted). When several detected speakers map to the same new person, the one with the most solo
+    /// seconds wins (ties: the smaller detected label). `learned` is ordered by person name.
+    public static func learn(decisions: [SpeakerDecision], soloSeconds: [String: Double],
+                             voiceprints: [String: [Float]], gallery: [String: [Float]],
+                             minSoloSeconds: Double = 10)
+        -> (added: [String: [Float]], learned: [LearnedPerson], skippedUnmapped: Int, skippedAlreadyKnown: Int) {
+        var skippedUnmapped = 0
+        var skippedAlreadyKnown = 0
+        var best: [String: LearnedPerson] = [:]
+        for d in decisions where d.predicted == nil && d.outcome != .noVoiceprint {
+            guard let truth = d.truth else { skippedUnmapped += 1; continue }
+            if gallery[truth] != nil { skippedAlreadyKnown += 1; continue }
+            let solo = soloSeconds[d.detected] ?? 0
+            guard solo >= minSoloSeconds, voiceprints[d.detected] != nil else { continue }
+            if let current = best[truth] {
+                let candidateWins = solo > current.soloSeconds || (solo == current.soloSeconds && d.detected < current.detected)
+                if !candidateWins { continue }
+            }
+            best[truth] = LearnedPerson(person: truth, detected: d.detected, soloSeconds: solo)
+        }
+        var added: [String: [Float]] = [:]
+        for (person, l) in best { added[person] = voiceprints[l.detected]! }
+        return (added, best.values.sorted { $0.person < $1.person }, skippedUnmapped, skippedAlreadyKnown)
     }
 }
