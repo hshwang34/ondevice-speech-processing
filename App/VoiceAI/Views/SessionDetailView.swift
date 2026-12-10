@@ -105,10 +105,31 @@ struct SessionDetailView: View {
     }
 
     private func speakersSection(_ final: OfflineResult) -> some View {
-        Section("Speakers") {
+        Section {
             ForEach(final.speakers, id: \.label) { speaker in
                 speakerRow(speaker)
             }
+        } header: {
+            Text("Speakers")
+        } footer: {
+            if let note = Self.oneVoiceNote(finalSpeakers: final.speakers.count,
+                                            liveSpeakers: Set(live?.segments.map(\.speaker) ?? []).count) {
+                Text(note)
+            }
+        }
+    }
+
+    /// Explains a single-speaker result, which surprises people who know two of them talked.
+    static func oneVoiceNote(finalSpeakers: Int, liveSpeakers: Int) -> String? {
+        switch finalSpeakers {
+        case 0:
+            return "No speech was found in this recording."
+        case 1 where liveSpeakers > 1:
+            return "Only one voice was found, but the live pass heard \(liveSpeakers). Two people can be merged into one when their voices are similar, one of them spoke only briefly, or the audio came through a loudspeaker."
+        case 1:
+            return "Only one voice was found. If more people spoke, they may have spoken too briefly or sounded too alike to separate."
+        default:
+            return nil
         }
     }
 

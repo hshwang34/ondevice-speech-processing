@@ -221,7 +221,10 @@ final class SessionAudioWriter: @unchecked Sendable {
     var seconds: Double { lock.withLock { Double(frames) / 16_000 } }
 
     func write(_ samples: [Float]) {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
+        // An empty array has no base address (the copy below would crash); the converter returns
+        // one when it holds a whole buffer back as look-ahead, or after a conversion error.
+        guard !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
         else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }

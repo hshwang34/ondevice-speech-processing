@@ -247,6 +247,7 @@ final class RecordingController {
             "carefulPassComputeUnits": carefulPassComputeUnits,
             "liveCaptionChunk": "320ms",
             "nameThreshold": "\(VoiceprintMatcher.defaultThreshold)",
+            "liveNameSwitchMargin": "\(LiveNamer.defaultSwitchMargin)",
         ]
         if let captureGapSeconds { s["captureGapSeconds"] = String(format: "%.2f", captureGapSeconds) }
         return s
