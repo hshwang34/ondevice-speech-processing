@@ -1,16 +1,16 @@
 # AMI reference data (for accuracy evaluation)
 
-Reference annotations for meeting **ES2004a**, used by `speaker-eval` to score the pipeline.
+Reference annotations for the 16 AMI test meetings (IS1009a–d, ES2004a–d, TS3003a–d, EN2002a–d), used by `speaker-eval` and `identity-eval`.
 The audio itself (`ES2004a.Mix-Headset.wav`) is not stored here; download it into `audio/`.
 
 ## Contents and sources
 
 | Path | Source | License |
 |---|---|---|
-| `manual/words/ES2004a.{A,B,C,D}.words.xml` | AMI Meeting Corpus manual annotations v1.6.2 (word-level transcripts, one file per participant) | CC BY 4.0 |
+| `manual/words/<meeting>.{A,B,C,D}.words.xml` | AMI Meeting Corpus manual annotations v1.6.2 (word-level transcripts, one file per participant) | CC BY 4.0 |
 | `manual/corpusResources/meetings.xml` | same release (channel letter → participant ID) | CC BY 4.0 |
 | `manual/LICENCE.txt` | same release (license text, unmodified) | — |
-| `ES2004a.rttm`, `ES2004a.uem` | [pyannote/AMI-diarization-setup](https://github.com/pyannote/AMI-diarization-setup) `only_words` references (fork of [BUTSpeechFIT/AMI-diarization-setup](https://github.com/BUTSpeechFIT/AMI-diarization-setup)), derived from the same v1.6.2 annotations | Apache-2.0 |
+| `<meeting>.rttm`, `<meeting>.uem` (test split, `only_words`) | [pyannote/AMI-diarization-setup](https://github.com/pyannote/AMI-diarization-setup) `only_words` references (fork of [BUTSpeechFIT/AMI-diarization-setup](https://github.com/BUTSpeechFIT/AMI-diarization-setup)), derived from the same v1.6.2 annotations | Apache-2.0 |
 
 The XML files are extracted unmodified from
 `https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip`.
