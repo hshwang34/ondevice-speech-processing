@@ -30,6 +30,8 @@ final class RecordingController {
     /// Session currently recording or being processed; it can't be deleted.
     private(set) var activeSessionID: UUID?
     private(set) var liveError: String?
+    /// Message to show once, e.g. that recording stopped early because the microphone was lost.
+    var notice: String?
 
     private var capture: AudioCapture?
     private var pipeline: LivePipeline?
@@ -77,9 +79,10 @@ final class RecordingController {
             }
             let capture = AudioCapture()
             startedCapture = capture
-            capture.onMediaServicesReset = { [weak self] in
+            capture.onCaptureLost = { [weak self] reason in
                 Task { @MainActor in
                     guard let self, self.generation == gen, self.state == .recording, let ctx = self.context else { return }
+                    self.notice = reason
                     await self.stop(context: ctx)
                 }
             }
@@ -167,10 +170,11 @@ final class RecordingController {
                 }
             }
         }
-        var background = UIBackgroundTaskIdentifier.invalid
-        background = UIApplication.shared.beginBackgroundTask(withName: "careful-pass") {
-            // Out of background time: stop the pass; the session can be resumed from its screen.
+        // Out of background time: cancel the pass (the session stays resumable from its screen)
+        // and end the task right away, as iOS requires. `endBackground` ends it at most once.
+        background = UIApplication.shared.beginBackgroundTask(withName: "careful-pass") { [weak self] in
             work.cancel()
+            MainActor.assumeIsolated { self?.endBackground() }
         }
 
         do {
@@ -214,7 +218,15 @@ final class RecordingController {
             finish(.failed(error.localizedDescription))
         }
         try? context.save()
+        endBackground()
+    }
+
+    private var background = UIBackgroundTaskIdentifier.invalid
+
+    private func endBackground() {
+        guard background != .invalid else { return }
         UIApplication.shared.endBackgroundTask(background)
+        background = .invalid
     }
 
     private func finish(_ final: State) {

@@ -51,6 +51,14 @@ struct SessionsView: View {
                     .disabled(recorder.isBusy)
                 }
             }
+            .alert("Recording stopped early", isPresented: Binding(
+                get: { recorder.notice != nil && !recording },
+                set: { if !$0 { recorder.notice = nil } })
+            ) {
+                Button("OK", role: .cancel) { recorder.notice = nil }
+            } message: {
+                Text(recorder.notice ?? "")
+            }
             .fullScreenCover(isPresented: $recording, onDismiss: openLastSession) {
                 RecordView(engine: (LiveEngineChoice(rawValue: liveDiarizer) ?? .lseend).engine)
             }

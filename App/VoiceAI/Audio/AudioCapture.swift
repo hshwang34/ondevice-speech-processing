@@ -38,10 +38,15 @@ final class AudioCapture: @unchecked Sendable {
     private var input: AsyncStream<Captured>.Continuation?
     private var observers: [NSObjectProtocol] = []
     private var writer: SessionAudioWriter?
+    /// Serializes engine restarts (route changes, interruptions) with `stop()`.
+    private let control = DispatchQueue(label: "voiceai.capture.control")
+    /// Set by `stop()` on `control`; restarts after it are no-ops.
+    private var stopped = false
 
-    /// Called (on an arbitrary thread) when the system resets its media services: the engine is
-    /// gone and the session should be stopped and saved.
-    var onMediaServicesReset: (@Sendable () -> Void)?
+    /// Called (on an arbitrary thread) when capture can't continue: the system reset its media
+    /// services, or the microphone could not be restarted after a route change or interruption.
+    /// The session should be stopped and saved. The argument says why.
+    var onCaptureLost: (@Sendable (String) -> Void)?
 
     private var finalSeconds = 0.0
 
@@ -105,23 +110,52 @@ final class AudioCapture: @unchecked Sendable {
                                             queue: nil) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-            try? AVAudioSession.sharedInstance().setActive(true)
-            try? self?.engine.start()
+            self?.restart(after: "an interruption", reactivateSession: true)
         })
         // Route changes (AirPods, wired headphones) can change the input format: reinstall the tap
         // with the new format and restart.
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                             queue: nil) { [weak self] _ in
-            guard let self, self.input != nil else { return }
-            self.engine.inputNode.removeTap(onBus: 0)
-            self.engine.stop()
-            try? self.installTapAndStart()
+            self?.restart(after: "an audio route change", reactivateSession: false)
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
                                             object: session, queue: nil) { [weak self] _ in
-            self?.onMediaServicesReset?()
+            guard let self else { return }
+            self.control.async {
+                guard !self.stopped else { return }
+                self.onCaptureLost?("The system reset its audio services, so recording stopped early.")
+            }
         })
     }
+
+    /// Reinstalls the tap and restarts the engine on the control queue. While a route is switching
+    /// (e.g. AirPods connecting) the input can briefly report 0 Hz, so it retries a few times; if
+    /// the microphone still can't start, capture is reported lost. No-op after `stop()`.
+    private func restart(after reason: String, reactivateSession: Bool) {
+        control.async { [self] in
+            guard !stopped else { return }
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            var lastError: Error?
+            for attempt in 0..<Self.restartAttempts {
+                if stopped { return }
+                if attempt > 0 { Thread.sleep(forTimeInterval: Self.restartDelay) }
+                do {
+                    if reactivateSession { try AVAudioSession.sharedInstance().setActive(true) }
+                    try installTapAndStart()
+                    return
+                } catch {
+                    engine.inputNode.removeTap(onBus: 0)
+                    lastError = error
+                }
+            }
+            let detail = lastError?.localizedDescription ?? "unknown error"
+            onCaptureLost?("The microphone could not restart after \(reason) (\(detail)), so recording stopped early.")
+        }
+    }
+
+    private static let restartAttempts = 3
+    private static let restartDelay = 0.3
 
     /// Built outside any actor so the block runs on the audio thread without isolation checks.
     /// It only copies channel 0 and enqueues it.
@@ -141,10 +175,17 @@ final class AudioCapture: @unchecked Sendable {
     /// Stops the microphone and waits until every buffer (and the resampler's tail) is converted,
     /// written and handed on.
     func stop() async {
-        for o in observers { NotificationCenter.default.removeObserver(o) }
-        observers.removeAll()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        // On the control queue, after any restart in progress: later notifications see `stopped`.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            control.async { [self] in
+                stopped = true
+                for o in observers { NotificationCenter.default.removeObserver(o) }
+                observers.removeAll()
+                engine.inputNode.removeTap(onBus: 0)
+                engine.stop()
+                done.resume()
+            }
+        }
         input?.finish()
         input = nil
         await consumer?.value
