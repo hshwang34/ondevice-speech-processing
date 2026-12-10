@@ -69,9 +69,13 @@ public enum Verification {
 }
 
 public enum Voiceprints {
-    /// Cosine similarity in [-1, 1]. Returns 0 when the lengths differ or either vector has zero length.
+    /// Cosine similarity in [-1, 1].
+    ///
+    /// Traps (precondition) when the vectors differ in length or are empty: a wrong embedding dimension
+    /// must fail loudly, not turn every score into 0 and produce a plausible-looking result.
+    /// Returns 0 only for the genuine zero-norm case (an all-zero vector has no direction).
     public static func cosine(_ a: [Float], _ b: [Float]) -> Double {
-        guard a.count == b.count, !a.isEmpty else { return 0 }
+        precondition(a.count == b.count && !a.isEmpty, "cosine: voiceprints must share one nonzero length (got \(a.count) and \(b.count))")
         var dot = 0.0, na = 0.0, nb = 0.0
         for i in a.indices {
             let x = Double(a[i]), y = Double(b[i])
