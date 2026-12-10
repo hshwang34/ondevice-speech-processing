@@ -6,13 +6,17 @@ import Foundation
 public enum DiarizerFactory {
     public static let names = ["pyannote", "sortformer", "lseend-ami", "lseend-callhome", "lseend-dihard2", "lseend-dihard3"]
 
-    /// - Parameter minSegmentDuration: pyannote only. Segments shorter than this get no voice
-    ///   embedding and are dropped (FluidAudio default 1.0 s), which removes most short replies.
-    public static func make(_ name: String, minSegmentDuration: Double? = nil) -> (any Diarizer)? {
+    /// - Parameters:
+    ///   - minSegmentDuration: pyannote only. Segments shorter than this get no voice
+    ///     embedding and are dropped (FluidAudio default 1.0 s), which removes most short replies.
+    ///   - numSpeakers: pyannote only. Known speaker count, passed to clustering so quiet speakers
+    ///     are not merged into louder ones. Other diarizers ignore it.
+    public static func make(_ name: String, minSegmentDuration: Double? = nil, numSpeakers: Int? = nil) -> (any Diarizer)? {
         switch name {
         case "pyannote":
             var config = OfflineDiarizerConfig.default
             if let m = minSegmentDuration { config.embedding.minSegmentDurationSeconds = m }
+            if let n = numSpeakers { config.clustering.numSpeakers = n }
             return PyannoteOfflineDiarizer(config: config)
         case "sortformer": return EndToEndDiarizer(.sortformer)
         case "lseend-ami": return EndToEndDiarizer(.lseend(.ami))
