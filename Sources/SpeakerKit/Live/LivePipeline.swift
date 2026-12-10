@@ -30,6 +30,8 @@ public struct LiveResult: Sendable, Codable {
     public let loadSeconds: [String: Double]
     /// Capture gaps (interruptions) left out of the session clock.
     public let captureGapSeconds: Double
+    /// Every live naming attempt with its best score (nil in sessions recorded before it was kept).
+    public let nameAttempts: [LiveNamer.Attempt]?
 }
 
 /// Runs live captions, live speaker turns and live naming side by side on one audio stream.
@@ -67,15 +69,24 @@ public actor LivePipeline {
     private var latency = LatencyLog()
     private var delays = CaptionDelayTracker()
     private var namingInFlight = false
+    private var namingTask: Task<Void, Never>?
     private var lastNaming = -Double.infinity
     private var loadSeconds: [String: Double] = [:]
     private var receivedSamples = 0
+    /// 16 kHz samples the speaker loop has processed (the audio clock in replay).
+    private var speakerSamples = 0
+    private let audioClock: Bool
     /// Last error from a model loop (kept so the session can report it).
     public private(set) var lastError: String?
 
     private let freezeAfter = 30.0
 
-    public init(diarizer engine: LiveDiarizer.Engine = .default, gallery: [String: [Float]]) {
+    /// - Parameter audioClock: replay mode (no microphone): "now" is the audio position the loops have
+    ///   processed instead of the wall clock, so naming runs once per second of audio and delays are
+    ///   in audio time (model look-ahead, no compute time). The app leaves it off.
+    public init(diarizer engine: LiveDiarizer.Engine = .default, gallery: [String: [Float]],
+                audioClock: Bool = false) {
+        self.audioClock = audioClock
         captioner = LiveCaptioner()
         diarizer = LiveDiarizer(engine: engine)
         namer = LiveNamer(gallery: gallery)
@@ -118,12 +129,20 @@ public actor LivePipeline {
         speakerInput.yield(samples)
     }
 
+    /// Seconds of audio both loops have taken in (for a replay that feeds faster than real time and
+    /// wants to keep the queues short).
+    public func processedSeconds() -> Double {
+        Double(min(receivedSamples, speakerSamples)) / 16_000
+    }
+
     /// Ends the input, drains both loops, flushes the models and returns the live result.
     public func stop() async -> LiveResult {
         captionInput.finish()
         speakerInput.finish()
         for t in tasks { await t.value }
         tasks.removeAll()
+        // A naming attempt still running finishes first, so its result is part of what was shown.
+        await namingTask?.value
 
         // Caption delays: words as the tracker last saw them (the flush below is not on screen).
         latency.captionDelays += delays.finish(words)
@@ -140,9 +159,11 @@ public actor LivePipeline {
                       name: a.speaker.flatMap { i < published.count ? publishedNames[$0] : names[$0] })
         }
         latency.audioSeconds = Double(receivedSamples) / 16_000
+        let attempts = await namer.attempts
         return LiveResult(words: shownWords, shown: shown, wordsAddedAtStop: added.count, segments: segments,
                           names: publishedNames, latency: latency, captioner: captioner.name,
-                          diarizer: diarizer.name, loadSeconds: loadSeconds, captureGapSeconds: clock.gapSeconds)
+                          diarizer: diarizer.name, loadSeconds: loadSeconds, captureGapSeconds: clock.gapSeconds,
+                          nameAttempts: attempts)
     }
 
     /// Unloads every live model (captions, speakers, voiceprints). Call before the careful pass.
@@ -154,7 +175,10 @@ public actor LivePipeline {
 
     // MARK: - Loops
 
-    private func now() -> Double { clock.now() }
+    private func now() -> Double {
+        // Replay: the audio both loops have reached, so a delay is the models' look-ahead in audio time.
+        audioClock ? Double(min(receivedSamples, speakerSamples)) / 16_000 : clock.now()
+    }
 
     private func handleCaptionAudio(_ chunk: [Float]) async {
         do {
@@ -172,6 +196,7 @@ public actor LivePipeline {
     }
 
     private func handleSpeakerAudio(_ chunk: [Float]) async {
+        speakerSamples += chunk.count
         await namer.append(chunk)
         do {
             let (changed, seconds) = try await measure { try await diarizer.append(chunk) }
@@ -193,7 +218,7 @@ public actor LivePipeline {
         lastNaming = t
         let segments = self.segments
         let namer = self.namer
-        Task { [weak self] in
+        namingTask = Task { [weak self] in
             let guesses = await namer.update(segments: segments)
             await self?.finishNaming(guesses)
         }
@@ -204,7 +229,7 @@ public actor LivePipeline {
         guard !guesses.isEmpty else { return }
         for g in guesses {
             latency.nameGuessSeconds.append(g.seconds)
-            names[g.speaker] = g.match.name
+            names[g.speaker] = g.name
         }
         publish()
     }

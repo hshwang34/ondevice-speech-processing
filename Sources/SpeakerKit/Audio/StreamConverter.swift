@@ -1,7 +1,8 @@
 @preconcurrency import AVFoundation
 import Foundation
 
-/// Converts a continuous stream of mono microphone buffers (usually 48 kHz) to 16 kHz mono Float32.
+/// Converts a continuous stream of mono buffers to one output rate, mono Float32: microphone buffers
+/// (usually 48 kHz) to 16 kHz for the app, or 16 kHz to 8 kHz for the LS-EEND live speaker models.
 ///
 /// One `AVAudioConverter` stays alive for the whole stream, so the resampling filter keeps its state
 /// across buffers: no clicks at buffer boundaries and no rounding drift in the output length. Each
@@ -11,14 +12,19 @@ import Foundation
 ///
 /// Not thread-safe: use it from one task at a time (the capture consumer), never the audio thread.
 public final class StreamConverter: @unchecked Sendable {
-    public static let outputRate = 16_000.0
+    /// The rate the app's pipeline works at.
+    public static let defaultOutputRate = 16_000.0
 
-    private let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: StreamConverter.outputRate,
-                                             channels: 1, interleaved: false)!
+    public let outputRate: Double
+    private let outputFormat: AVAudioFormat
     private var converter: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
 
-    public init() {}
+    public init(outputRate: Double = StreamConverter.defaultOutputRate) {
+        self.outputRate = outputRate
+        outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: outputRate, channels: 1,
+                                     interleaved: false)!
+    }
 
     public enum ConversionError: Error, LocalizedError {
         case unsupportedFormat(Double)
@@ -33,10 +39,10 @@ public final class StreamConverter: @unchecked Sendable {
     }
 
     /// Converts the next buffer of the stream. May return slightly fewer or more samples than
-    /// `count × 16000 / rate` per call (the filter's look-ahead); the total over the stream is exact.
+    /// `count × outputRate / rate` per call (the filter's look-ahead); the total over the stream is exact.
     public func convert(_ samples: [Float], sampleRate: Double) throws -> [Float] {
         guard !samples.isEmpty else { return [] }
-        if sampleRate == Self.outputRate, converter == nil { return samples }
+        if sampleRate == outputRate, converter == nil { return samples }
 
         var out: [Float] = []
         if inputFormat?.sampleRate != sampleRate {
@@ -86,7 +92,7 @@ public final class StreamConverter: @unchecked Sendable {
     /// Runs the converter until it wants more input (or the stream ended), collecting the output.
     private func drain(_ converter: AVAudioConverter, expected inputFrames: Int,
                        input: @escaping AVAudioConverterInputBlock) throws -> [Float] {
-        let ratio = Self.outputRate / converter.inputFormat.sampleRate
+        let ratio = outputRate / converter.inputFormat.sampleRate
         let capacity = AVAudioFrameCount(Double(inputFrames) * ratio) + 1024
         var out: [Float] = []
         while true {
