@@ -83,6 +83,10 @@ if mode == "system" {
             FileHandle.standardError.write(Data("error: --speakers does not apply to --diarizer oracle (it already uses the reference)\n".utf8))
             exit(64)
         }
+        if diarizer != "pyannote" {
+            FileHandle.standardError.write(Data("error: only the pyannote diarizer accepts a speaker count (--speakers); '\(diarizer)' would ignore it\n".utf8))
+            exit(64)
+        }
     }
     let system = SystemHarness.Config(
         dataDir: URL(fileURLWithPath: options["data"] ?? "data/ami"),

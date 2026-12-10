@@ -162,11 +162,13 @@ public enum IdentityReport {
         public struct Learning: Encodable {
             public let series: String
             public let learned: [Learned]
-            /// Person → the meeting after which the gallery could name them ("a" meeting for enrolled people).
+            /// Person → the meeting after which the gallery could name them (meeting a for enrolled people).
+            /// People are those enrolled plus every reference speaker of meetings a-d. A person learned after the
+            /// last meeting still counts as named after it, though no later meeting uses them.
             public let namedAfter: [String: String]
-            /// The first meeting after which every person in the series was named; nil if someone never was.
+            /// The first meeting after which every person (enrolled + reference speakers of a-d) was named; nil if someone never was.
             public let everyoneNamedBy: String?
-            /// People of the series (in any meeting's reference) the gallery never learned.
+            /// People (enrolled + reference speakers of a-d) the gallery never learned, even after the last meeting.
             public let neverNamed: [String]
             /// New speakers that mapped to nobody in the reference, summed over meetings.
             public let skippedUnmapped: Int

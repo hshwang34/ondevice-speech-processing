@@ -68,8 +68,10 @@ enum SystemHarness {
     static func diarize(_ c: Config) async throws -> [String: [SpeakerSegment]] {
         var out: [String: [SpeakerSegment]] = [:]
         // Created only when some meeting has no cache; released when this function returns.
-        // One per speaker count, since a hint is fixed when the diarizer is made.
-        var diarizers: [Int?: any Diarizer] = [:]
+        // One model in memory at a time. A speaker-count hint is fixed when the diarizer is made, so a
+        // different count replaces it.
+        var diarizer: (any Diarizer)?
+        var diarizerCount: Int?
         let loader = AudioLoader()
         for series in c.series {
             for suffix in ["a"] + testSuffixes {
@@ -99,18 +101,20 @@ enum SystemHarness {
                 case .fixed(let n)?: count = n
                 case nil: break
                 }
-                if diarizers[count] == nil {
+                if diarizer == nil || diarizerCount != count {
+                    diarizer = nil
                     guard let made = DiarizerFactory.make(c.diarizer, numSpeakers: count) else {
                         throw CocoaError(.fileReadUnknown, userInfo: [
                             NSLocalizedDescriptionKey: "unknown diarizer '\(c.diarizer)' (use \(DiarizerFactory.names.joined(separator: ", ")), or \(oracleName))"])
                     }
                     log("loading \(made.name)…")
                     try await made.prepare()
-                    diarizers[count] = made
+                    diarizer = made
+                    diarizerCount = count
                 }
                 log("[\(meeting)] diarizing (no cache\(count.map { ", \($0) speakers" } ?? ""))")
                 let audio = try loader.load(c.audioDir.appendingPathComponent("\(meeting).Mix-Headset.wav"))
-                let result = try await diarizers[count]!.diarize(audio)
+                let result = try await diarizer!.diarize(audio)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.prettyPrinted, .sortedKeys]
