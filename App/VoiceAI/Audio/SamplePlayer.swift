@@ -9,15 +9,23 @@ final class SamplePlayer {
     private var player: AVAudioPlayer?
     private var stopTask: Task<Void, Never>?
 
+    /// The audio session configuration before playback started, restored when it ends.
+    private var previous: (category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                           options: AVAudioSession.CategoryOptions)?
+
     func toggle(id: String, url: URL, range: ClosedRange<Double>) {
         if playingID == id {
             stop()
             return
         }
         stop()
+        // Never touch the audio session while a recording owns it.
+        guard !AudioCapture.isRunning else { return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            previous = (session.category, session.mode, session.categoryOptions)
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
             let p = try AVAudioPlayer(contentsOf: url)
             p.currentTime = range.lowerBound
             p.play()
@@ -30,14 +38,28 @@ final class SamplePlayer {
             }
         } catch {
             playingID = nil
+            restoreSession()
         }
     }
 
     func stop() {
         stopTask?.cancel()
         stopTask = nil
+        let wasPlaying = player != nil
         player?.stop()
         player = nil
         playingID = nil
+        if wasPlaying { restoreSession() }
+    }
+
+    /// Puts the audio session back as it was and lets other apps' audio resume. Skipped while a
+    /// recording runs: it has set the session up for itself.
+    private func restoreSession() {
+        guard let previous else { return }
+        self.previous = nil
+        guard !AudioCapture.isRunning else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(previous.category, mode: previous.mode, options: previous.options)
     }
 }

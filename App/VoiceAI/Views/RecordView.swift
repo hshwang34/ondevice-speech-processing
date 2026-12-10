@@ -46,6 +46,7 @@ struct RecordView: View {
             }
         case .recording:
             VStack(spacing: 0) {
+                warnings
                 captions
                 controls
             }
@@ -62,6 +63,27 @@ struct RecordView: View {
             ContentUnavailableView("Something went wrong", systemImage: "exclamationmark.triangle",
                                    description: Text(message))
         }
+    }
+
+    /// Live model failures and lost audio, shown while recording continues.
+    @ViewBuilder
+    private var warnings: some View {
+        if let error = recorder.liveError {
+            banner(error + " Recording continues; the careful pass after Stop is not affected.")
+        }
+        if recorder.droppedAudioSeconds > 0 {
+            banner("\(recorder.droppedAudioSeconds.formatted(.number.precision(.fractionLength(1)))) s of audio could not be converted and was replaced by silence.")
+        }
+    }
+
+    private func banner(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.orange.opacity(0.12))
     }
 
     private var turns: [Turn] {

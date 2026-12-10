@@ -60,6 +60,12 @@ struct SessionDetailView: View {
     @ViewBuilder
     private var transcriptSections: some View {
         if let final {
+            if let warning = session.errorMessage {
+                Section {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+            }
             if let rec = session.reconciliation {
                 Section {
                     Text("Live vs final: \(rec.percentChanged, format: .number.precision(.fractionLength(1)))% of words changed speaker")

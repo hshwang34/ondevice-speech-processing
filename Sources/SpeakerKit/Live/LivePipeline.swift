@@ -8,6 +8,8 @@ public struct LiveSnapshot: Sendable {
     public let names: [String: String]
     /// Session time (seconds on `SessionClock`).
     public let elapsed: Double
+    /// Last failure of a live model (captions or speakers), nil while everything works.
+    public let error: String?
 }
 
 /// Everything the live pass produced, kept with the session.
@@ -32,6 +34,8 @@ public struct LiveResult: Sendable, Codable {
     public let captureGapSeconds: Double
     /// Every live naming attempt with its best score (nil in sessions recorded before it was kept).
     public let nameAttempts: [LiveNamer.Attempt]?
+    /// Last failure of a live model during the session (nil when none, and in older sessions).
+    public let error: String?
 }
 
 /// Runs live captions, live speaker turns and live naming side by side on one audio stream.
@@ -163,7 +167,7 @@ public actor LivePipeline {
         return LiveResult(words: shownWords, shown: shown, wordsAddedAtStop: added.count, segments: segments,
                           names: publishedNames, latency: latency, captioner: captioner.name,
                           diarizer: diarizer.name, loadSeconds: loadSeconds, captureGapSeconds: clock.gapSeconds,
-                          nameAttempts: attempts)
+                          nameAttempts: attempts, error: lastError)
     }
 
     /// Unloads every live model (captions, speakers, voiceprints). Call before the careful pass.
@@ -191,7 +195,7 @@ public actor LivePipeline {
             retag()
             publish()
         } catch {
-            lastError = "captions: \(error.localizedDescription)"
+            fail("Live captions failed: \(error.localizedDescription)")
         }
     }
 
@@ -207,7 +211,7 @@ public actor LivePipeline {
             publish()
             maybeName()
         } catch {
-            lastError = "speakers: \(error.localizedDescription)"
+            fail("Live speaker labels failed: \(error.localizedDescription)")
         }
     }
 
@@ -248,9 +252,17 @@ public actor LivePipeline {
         }
     }
 
+    /// Records a model failure and shows it at once (only when the message changes, since a broken
+    /// model fails on every chunk).
+    private func fail(_ message: String) {
+        guard message != lastError else { return }
+        lastError = message
+        publish()
+    }
+
     private func publish() {
         published = attributed
         publishedNames = names
-        onUpdate?(LiveSnapshot(words: attributed, names: names, elapsed: now()))
+        onUpdate?(LiveSnapshot(words: attributed, names: names, elapsed: now(), error: lastError))
     }
 }

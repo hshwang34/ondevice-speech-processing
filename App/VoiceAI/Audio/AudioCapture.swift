@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SpeakerKit
 
 /// Microphone capture for a session.
@@ -48,7 +49,20 @@ final class AudioCapture: @unchecked Sendable {
     /// The session should be stopped and saved. The argument says why.
     var onCaptureLost: (@Sendable (String) -> Void)?
 
+    /// Called (on the consumer task) when a buffer could not be converted, with the total seconds
+    /// replaced by silence so far.
+    var onAudioDropped: (@Sendable (Double) -> Void)?
+
     private var finalSeconds = 0.0
+    private let dropped = OSAllocatedUnfairLock(initialState: 0.0)
+
+    /// Seconds of microphone audio that could not be converted and were written as silence.
+    var droppedSeconds: Double { dropped.withLock { $0 } }
+
+    /// True from `start` until `stop` finishes; other audio code (sample playback) must leave the
+    /// audio session alone meanwhile.
+    static var isRunning: Bool { running.withLock { $0 } }
+    private static let running = OSAllocatedUnfairLock(initialState: false)
 
     /// Seconds of 16 kHz audio written (final after `stop`).
     var writtenSeconds: Double { writer?.seconds ?? finalSeconds }
@@ -62,6 +76,7 @@ final class AudioCapture: @unchecked Sendable {
     func start(fileURL: URL, onSamples: @escaping SampleHandler) throws {
         guard AVAudioApplication.shared.recordPermission == .granted else { throw CaptureError.permissionDenied }
 
+        Self.running.withLock { $0 = true }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         try session.setActive(true)
@@ -74,10 +89,24 @@ final class AudioCapture: @unchecked Sendable {
         // change makes it start a fresh converter. End of stream is signalled only at Stop.
         let (stream, continuation) = AsyncStream.makeStream(of: Captured.self)
         input = continuation
+        let dropped = self.dropped
+        let onAudioDropped = self.onAudioDropped
         consumer = Task.detached(priority: .userInitiated) {
-            let converter = StreamConverter()
+            var converter = StreamConverter()
             for await buffer in stream {
-                let samples = (try? converter.convert(buffer.samples, sampleRate: buffer.rate)) ?? []
+                let samples: [Float]
+                do {
+                    samples = try converter.convert(buffer.samples, sampleRate: buffer.rate)
+                } catch {
+                    // Never drop a buffer silently: write the same duration of silence, so the WAV,
+                    // the sample clock and the live pass stay in step, count it, and start a fresh
+                    // converter (its filter state may be broken).
+                    let seconds = Double(buffer.samples.count) / buffer.rate
+                    samples = [Float](repeating: 0, count: Int((seconds * StreamConverter.defaultOutputRate).rounded()))
+                    let total = dropped.withLock { $0 += seconds; return $0 }
+                    onAudioDropped?(total)
+                    converter = StreamConverter()
+                }
                 writer.write(samples)
                 onSamples(samples, Double(buffer.samples.count) / buffer.rate, buffer.capturedAt)
             }
@@ -193,6 +222,7 @@ final class AudioCapture: @unchecked Sendable {
         finalSeconds = writer?.seconds ?? finalSeconds
         writer = nil  // releasing the AVAudioFile finalizes the WAV header
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.running.withLock { $0 = false }
     }
 }
 
