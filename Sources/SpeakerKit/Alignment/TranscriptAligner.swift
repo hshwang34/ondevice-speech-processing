@@ -55,7 +55,8 @@ public struct TranscriptAligner: Sendable {
         return AttributedWord(word: word, speaker: nil, method: .unassigned, overlapFraction: 0)
     }
 
-    static func turns(from words: [AttributedWord]) -> [Turn] {
+    /// Groups consecutive words with the same speaker into turns.
+    public static func turns(from words: [AttributedWord]) -> [Turn] {
         var turns: [Turn] = []
         for w in words {
             if let last = turns.last, last.speaker == w.speaker {
@@ -73,6 +74,11 @@ public struct TranscriptAligner: Sendable {
 public struct SpeakerTranscript: Sendable, Codable {
     public let words: [AttributedWord]
     public let turns: [Turn]
+
+    public init(words: [AttributedWord], turns: [Turn]) {
+        self.words = words
+        self.turns = turns
+    }
 }
 
 public struct AttributedWord: Sendable, Codable, Equatable {
@@ -86,6 +92,13 @@ public struct AttributedWord: Sendable, Codable, Equatable {
     public let method: Method
     /// Fraction of the word's duration covered by the chosen segment (0 unless `method == .overlap`).
     public let overlapFraction: Double
+
+    public init(word: Word, speaker: String?, method: Method, overlapFraction: Double) {
+        self.word = word
+        self.speaker = speaker
+        self.method = method
+        self.overlapFraction = overlapFraction
+    }
 }
 
 /// A run of consecutive words attributed to the same speaker. Times come from the words,
@@ -95,4 +108,11 @@ public struct Turn: Sendable, Codable, Equatable {
     public let start: Double
     public let end: Double
     public let text: String
+
+    public init(speaker: String?, start: Double, end: Double, text: String) {
+        self.speaker = speaker
+        self.start = start
+        self.end = end
+        self.text = text
+    }
 }

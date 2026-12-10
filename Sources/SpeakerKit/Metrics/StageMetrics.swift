@@ -44,8 +44,10 @@ public struct StageMetrics: Sendable, Codable {
 /// Runs `body` and returns its result with the elapsed wall-clock seconds.
 ///
 /// Uses `ContinuousClock` (monotonic, keeps counting during sleep) rather than `Date`,
-/// which can jump if the system clock is adjusted.
-public func measure<T>(_ body: () async throws -> T) async rethrows -> (T, seconds: Double) {
+/// which can jump if the system clock is adjusted. Runs `body` on the caller's actor, so actors can
+/// time their own work.
+public func measure<T>(isolation: isolated (any Actor)? = #isolation,
+                       _ body: () async throws -> T) async rethrows -> (T, seconds: Double) {
     let clock = ContinuousClock()
     let start = clock.now
     let result = try await body()
