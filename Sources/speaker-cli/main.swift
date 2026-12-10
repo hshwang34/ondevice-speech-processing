@@ -1,19 +1,27 @@
 import Foundation
 import SpeakerKit
 
-// usage: speaker-cli <audio-file> [--out <dir>]
+// usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>]
 var args = Array(CommandLine.arguments.dropFirst())
-var outRoot = URL(fileURLWithPath: "output")
-if let i = args.firstIndex(of: "--out"), i + 1 < args.count {
-    outRoot = URL(fileURLWithPath: args[i + 1])
-    args.removeSubrange(i...(i + 1))
+@MainActor func option(_ flag: String) -> String? {
+    guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+    defer { args.removeSubrange(i...(i + 1)) }
+    return args[i + 1]
 }
+let outRoot = URL(fileURLWithPath: option("--out") ?? "output")
+let diarizerName = option("--diarizer") ?? "pyannote"
+let minSegment = option("--min-segment").flatMap(Double.init)
 
-guard let path = args.first else {
+func usage() -> Never {
     print("speaker-cli \(SpeakerKit.version)")
-    print("usage: speaker-cli <audio-file> [--out <dir>]   (default --out ./output)")
+    print("usage: speaker-cli <audio-file> [--out <dir>] [--diarizer <name>] [--min-segment <seconds>]")
+    print("  --out          output root (default ./output)")
+    print("  --diarizer     \(DiarizerFactory.names.joined(separator: " | ")) (default pyannote)")
+    print("  --min-segment  pyannote: shortest segment kept, seconds (default 1.0)")
     exit(64)  // EX_USAGE
 }
+guard let path = args.first, let selectedDiarizer = DiarizerFactory.make(diarizerName, minSegmentDuration: minSegment)
+else { usage() }
 
 let url = URL(fileURLWithPath: path)
 let outDir = outRoot.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
@@ -88,7 +96,7 @@ do {
 
     // Stage 3: diarization. Runs after transcription, not concurrently, so the two stages don't
     // compete for the Neural Engine / GPU and each timing reflects one stage alone.
-    let diarizer: any Diarizer = PyannoteOfflineDiarizer()
+    let diarizer = selectedDiarizer
     print("\nloading \(diarizer.name) ...")
     let (_, diarLoadSeconds) = try await measure { try await diarizer.prepare() }
     let (diarization, diarSeconds) = try await measure { try await diarizer.diarize(clip) }
