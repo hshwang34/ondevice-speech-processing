@@ -18,7 +18,7 @@ public actor LiveNamer {
         public let seconds: Double
     }
 
-    private let extractor: any VoiceprintExtractor
+    private var extractor: (any VoiceprintExtractor)?
     private let gallery: [String: [Float]]
     private let threshold: Double
     private let minNewSpeech: Double
@@ -48,7 +48,13 @@ public actor LiveNamer {
 
     public func prepare() async throws {
         guard isActive else { return }
-        try await extractor.prepare()
+        try await extractor?.prepare()
+    }
+
+    /// Releases the voiceprint model and the audio buffer.
+    public func cleanup() {
+        extractor = nil
+        buffer = []
     }
 
     /// Appends 16 kHz mono samples (session order) and drops audio older than `bufferSeconds`.
@@ -65,7 +71,7 @@ public actor LiveNamer {
 
     /// Runs naming attempts for speakers with enough new speech; returns the new guesses.
     public func update(segments: [SpeakerSegment]) async -> [Guess] {
-        guard isActive else { return [] }
+        guard isActive, let extractor else { return [] }
         var out: [Guess] = []
         for (speaker, regions) in SpeechRegions.solo(segments).sorted(by: { $0.key < $1.key }) {
             let total = SpeechRegions.total(regions)

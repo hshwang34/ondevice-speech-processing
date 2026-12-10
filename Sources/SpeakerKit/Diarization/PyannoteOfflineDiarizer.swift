@@ -1,3 +1,4 @@
+import CoreML
 import FluidAudio
 import Foundation
 
@@ -21,9 +22,12 @@ import Foundation
 public actor PyannoteOfflineDiarizer: Diarizer {
     private let config: OfflineDiarizerConfig
     private var models: OfflineDiarizerModels?
+    private let computeUnits: MLComputeUnits?
 
-    public init(config: OfflineDiarizerConfig = .default) {
+    /// - Parameter computeUnits: nil keeps FluidAudio's default (all units).
+    public init(config: OfflineDiarizerConfig = .default, computeUnits: MLComputeUnits? = nil) {
         self.config = config
+        self.computeUnits = computeUnits
     }
 
     public nonisolated var name: String { "pyannote-community-1" }
@@ -32,7 +36,13 @@ public actor PyannoteOfflineDiarizer: Diarizer {
         // Downloads + compiles on first run; later runs load compiled models from cache.
         // Compute units default to `.all` (Core ML may use CPU, GPU or ANE per layer);
         // the fbank feature model is pinned to CPU inside FluidAudio.
-        models = try await OfflineDiarizerModels.load()
+        var configuration: MLModelConfiguration?
+        if let computeUnits {
+            let c = MLModelConfiguration()
+            c.computeUnits = computeUnits
+            configuration = c
+        }
+        models = try await OfflineDiarizerModels.load(configuration: configuration)
     }
 
     public func diarize(_ clip: AudioClip) async throws -> Diarization {

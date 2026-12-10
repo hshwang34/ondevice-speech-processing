@@ -17,16 +17,26 @@ final class RecordingController {
         case failed(String)
     }
 
+    /// Compute units for the careful pass: CPU + Neural Engine, so locking the screen mid-pass
+    /// doesn't make it fail (iOS refuses GPU work from background apps).
+    static let carefulPassComputeUnits = "cpuAndNeuralEngine"
+
     private(set) var state: State = .idle
     private(set) var snapshot: LiveSnapshot?
-    private(set) var startDate: Date?
+    /// Session clock of the running recording (elapsed time on screen).
+    private(set) var clock: SessionClock?
     /// Session finished most recently (the record screen opens it when it closes).
     private(set) var lastSessionID: UUID?
+    /// Session currently recording or being processed; it can't be deleted.
+    private(set) var activeSessionID: UUID?
     private(set) var liveError: String?
 
     private var capture: AudioCapture?
     private var pipeline: LivePipeline?
     private var session: Session?
+    private var context: ModelContext?
+    /// Bumped whenever a run starts or ends; late snapshot/progress updates from an older run are dropped.
+    private var generation = 0
 
     var isBusy: Bool {
         switch state {
@@ -39,6 +49,8 @@ final class RecordingController {
 
     func start(context: ModelContext, engine: LiveDiarizer.Engine) async {
         guard !isBusy else { return }
+        generation += 1
+        let gen = generation
         state = .preparing
         snapshot = nil
         liveError = nil
@@ -48,83 +60,140 @@ final class RecordingController {
         }
         let people = (try? context.fetch(FetchDescriptor<Person>())) ?? []
         let pipeline = LivePipeline(diarizer: engine, gallery: Person.gallery(people))
+        var session: Session?
+        var startedCapture: AudioCapture?
         do {
             try await pipeline.prepare()
-            let session = Session(liveDiarizer: engine.name)
-            context.insert(session)
-            try? context.save()
+            let newSession = Session(liveDiarizer: engine.name)
+            session = newSession
+            context.insert(newSession)
 
-            let capture = AudioCapture()
-            try capture.start(fileURL: session.audioURL) { samples in pipeline.feed(samples) }
+            // Processing loops first, then the microphone: the clock starts at the first sample.
             await pipeline.start { snapshot in
-                Task { @MainActor [weak self] in self?.snapshot = snapshot }
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == gen, self.state == .recording else { return }
+                    self.snapshot = snapshot
+                }
             }
+            let capture = AudioCapture()
+            startedCapture = capture
+            capture.onMediaServicesReset = { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.generation == gen, self.state == .recording, let ctx = self.context else { return }
+                    await self.stop(context: ctx)
+                }
+            }
+            try capture.start(fileURL: newSession.audioURL) { samples, seconds, capturedAt in
+                pipeline.feed(samples, capturedSeconds: seconds, capturedAt: capturedAt)
+            }
+            try? context.save()
             self.pipeline = pipeline
             self.capture = capture
-            self.session = session
-            startDate = .now
+            self.session = newSession
+            self.context = context
+            self.clock = pipeline.clock
+            activeSessionID = newSession.id
             state = .recording
         } catch {
+            await startedCapture?.stop()
+            _ = await pipeline.stop()
             await pipeline.cleanup()
+            // Don't leave an empty session behind.
+            if let session {
+                try? FileManager.default.removeItem(at: session.audioURL)
+                context.delete(session)
+                try? context.save()
+            }
             state = .failed(error.localizedDescription)
         }
     }
 
     func stop(context: ModelContext) async {
-        guard state == .recording, let capture, let pipeline, let session else { return }
+        guard state == .recording, let session else { return }
         state = .processing("Finishing live captions")
-        await capture.stop()
-        let live = await pipeline.stop()
-        liveError = await pipeline.lastError
-        await pipeline.cleanup()  // free the live models before the careful pass loads its own
+        UIApplication.shared.isIdleTimerDisabled = true
+        await finishLive(session, context: context)
+        lastSessionID = session.id
+        await runCarefulPass(session, context: context)
+    }
+
+    /// Stops the microphone and the live models, saves the live result, and drops every reference
+    /// to them so their memory is free before the careful pass loads its models.
+    private func finishLive(_ session: Session, context: ModelContext) async {
+        guard let capture, let pipeline else { return }
         self.capture = nil
         self.pipeline = nil
         self.session = nil
+        clock = nil
+        snapshot = nil
+        await capture.stop()
+        let live = await pipeline.stop()
+        liveError = await pipeline.lastError
+        await pipeline.cleanup()
 
         session.duration = capture.writtenSeconds > 0 ? capture.writtenSeconds : live.latency.audioSeconds
         session.liveWordsJSON = JSON.encode(live)
         session.timingsJSON = JSON.encode(SessionTimings(
             audioSeconds: session.duration, liveCaptioner: live.captioner, liveDiarizer: live.diarizer,
             live: live.latency, liveLoadSeconds: live.loadSeconds, offlineStages: [],
-            offlineDiarizerInternal: [:], offlineWallSeconds: nil))
+            offlineDiarizerInternal: [:], offlineWallSeconds: nil,
+            settings: Self.settings(captureGapSeconds: live.captureGapSeconds)))
         session.status = .processing
         try? context.save()
-
-        lastSessionID = session.id
-        await runCarefulPass(session, context: context)
     }
 
     // MARK: - After the session
 
     /// Runs the careful pass on a stored session (right after Stop, or again from the session screen
     /// when it did not finish) and stores the final transcript, timings and reconciliation.
+    ///
+    /// The screen is kept awake while it runs. If iOS ends the background time anyway, the pass is
+    /// cancelled and the session stays resumable ("Run careful pass").
     func runCarefulPass(_ session: Session, context: ModelContext) async {
+        generation += 1
+        let gen = generation
+        activeSessionID = session.id
         state = .processing("Loading audio")
-        let background = UIApplication.shared.beginBackgroundTask(withName: "careful-pass")
-        defer { UIApplication.shared.endBackgroundTask(background) }
+        UIApplication.shared.isIdleTimerDisabled = true
 
         let people = (try? context.fetch(FetchDescriptor<Person>())) ?? []
         let gallery = Person.gallery(people)
-        do {
-            let result = try await OfflinePass.run(audioURL: session.audioURL, gallery: gallery) { phase in
-                Task { @MainActor [weak self] in self?.state = .processing(Self.title(phase)) }
+        let audioURL = session.audioURL
+        let work = Task.detached(priority: .userInitiated) {
+            try await OfflinePass.run(audioURL: audioURL, gallery: gallery, computeUnits: .cpuAndNeuralEngine) { phase in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == gen, case .processing = self.state else { return }
+                    self.state = .processing(Self.title(phase))
+                }
             }
+        }
+        var background = UIBackgroundTaskIdentifier.invalid
+        background = UIApplication.shared.beginBackgroundTask(withName: "careful-pass") {
+            // Out of background time: stop the pass; the session can be resumed from its screen.
+            work.cancel()
+        }
+
+        do {
+            let result = try await work.value
             session.finalWordsJSON = JSON.encode(result)
 
             var timings = session.timings ?? SessionTimings(
                 audioSeconds: result.audioSeconds, liveCaptioner: "", liveDiarizer: session.liveDiarizer,
                 live: LatencyLog(), liveLoadSeconds: [:], offlineStages: [], offlineDiarizerInternal: [:],
-                offlineWallSeconds: nil)
+                offlineWallSeconds: nil, settings: Self.settings(captureGapSeconds: nil))
             timings.audioSeconds = result.audioSeconds
             timings.offlineStages = result.stages
             timings.offlineDiarizerInternal = result.diarizerInternal
             timings.offlineWallSeconds = result.wallSeconds
+            var settings = timings.settings ?? [:]
+            settings["carefulPassComputeUnits"] = Self.carefulPassComputeUnits
+            timings.settings = settings
             session.timingsJSON = JSON.encode(timings)
             session.duration = result.audioSeconds
 
             if let live = session.liveResult {
-                let rec = Reconciliation.compute(live: live.words, final: result.transcript.words,
-                                                 liveNames: live.names, finalNames: result.names)
+                let rec = Reconciliation.compute(shown: live.shown, final: result.transcript.words,
+                                                 finalNames: result.names)
                 session.reconciliationJSON = JSON.encode(rec)
             }
 
@@ -134,17 +203,41 @@ final class RecordingController {
             }
             session.status = .done
             session.errorMessage = nil
-            state = .idle
+            finish(.idle)
+        } catch is CancellationError {
+            session.status = .processing
+            session.errorMessage = "The careful pass was stopped because the app ran out of background time. Tap Run careful pass to finish it."
+            finish(.failed(session.errorMessage!))
         } catch {
             session.status = .failed
             session.errorMessage = error.localizedDescription
-            state = .failed(error.localizedDescription)
+            finish(.failed(error.localizedDescription))
         }
         try? context.save()
+        UIApplication.shared.endBackgroundTask(background)
+    }
+
+    private func finish(_ final: State) {
+        generation += 1  // drop any progress updates still in flight
+        state = final
+        activeSessionID = nil
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     func reset() {
         if !isBusy { state = .idle }
+    }
+
+    /// Settings recorded with the timings, so exported numbers say how they were produced.
+    private static func settings(captureGapSeconds: Double?) -> [String: String] {
+        var s = [
+            "liveComputeUnits": "captions, Sortformer, voiceprints: cpuAndNeuralEngine; LS-EEND: cpuOnly",
+            "carefulPassComputeUnits": carefulPassComputeUnits,
+            "liveCaptionChunk": "320ms",
+            "nameThreshold": "\(VoiceprintMatcher.defaultThreshold)",
+        ]
+        if let captureGapSeconds { s["captureGapSeconds"] = String(format: "%.2f", captureGapSeconds) }
+        return s
     }
 
     private static func title(_ phase: OfflinePass.Phase) -> String {

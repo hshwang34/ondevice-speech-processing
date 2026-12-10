@@ -1,3 +1,4 @@
+import CoreML
 import Foundation
 
 /// One speaker found by the after-session pass.
@@ -59,41 +60,61 @@ public enum OfflinePass {
         case loadingAudio, diarizing, transcribing, aligning, voiceprints, naming, done
     }
 
+    /// - Parameters:
+    ///   - computeUnits: for every model in the pass. nil keeps FluidAudio's defaults (all units, GPU
+    ///     included); `.cpuAndNeuralEngine` keeps working when the screen locks, since iOS refuses GPU
+    ///     work from background apps.
     public static func run(audioURL: URL, gallery: [String: [Float]],
                            threshold: Double = VoiceprintMatcher.defaultThreshold,
                            minLearnSeconds: Double = 10,
+                           computeUnits: MLComputeUnits? = nil,
                            progress: @escaping @Sendable (Phase) -> Void = { _ in }) async throws -> OfflineResult {
         let (result, wall) = try await measure { () async throws -> OfflineResult in
             var stages: [StageMetrics] = []
+            var audioLoadSeconds = 0.0
+            var audioSeconds = 0.0
 
-            progress(.loadingAudio)
-            let (clip, loadAudio) = try await measure { try AudioLoader().load(audioURL) }
-            let audioSeconds = clip.duration
-            stages.append(StageMetrics(stage: "audio", processingSeconds: loadAudio, audioSeconds: audioSeconds))
+            // The audio is loaded after each model, and dropped before the next model loads, so the
+            // full recording is never in memory while a model is being loaded and compiled.
+            func loadAudio() async throws -> AudioClip {
+                let (clip, seconds) = try await measure { try AudioLoader().load(audioURL) }
+                audioLoadSeconds += seconds
+                audioSeconds = clip.duration
+                return clip
+            }
 
             progress(.diarizing)
             let diarization: Diarization
             do {
-                guard let diarizer = DiarizerFactory.make("pyannote", minSegmentDuration: 0) else {
+                guard let diarizer = DiarizerFactory.make("pyannote", minSegmentDuration: 0,
+                                                          computeUnits: computeUnits) else {
                     throw DiarizerError.notPrepared
                 }
                 let (_, load) = try await measure { try await diarizer.prepare() }
+                progress(.loadingAudio)
+                let clip = try await loadAudio()
+                try Task.checkCancellation()
+                progress(.diarizing)
                 let (d, run) = try await measure { try await diarizer.diarize(clip) }
                 diarization = d
                 stages.append(StageMetrics(stage: "diarization", loadSeconds: load, processingSeconds: run,
                                            audioSeconds: audioSeconds))
             }
+            try Task.checkCancellation()
 
             progress(.transcribing)
             let transcript: Transcript
             do {
-                let transcriber = ParakeetTranscriber()
+                let transcriber = ParakeetTranscriber(computeUnits: computeUnits)
                 let (_, load) = try await measure { try await transcriber.prepare() }
+                let clip = try await loadAudio()
+                try Task.checkCancellation()
                 let (t, run) = try await measure { try await transcriber.transcribe(clip) }
                 transcript = t
                 stages.append(StageMetrics(stage: "transcription", loadSeconds: load, processingSeconds: run,
                                            audioSeconds: audioSeconds))
             }
+            try Task.checkCancellation()
 
             progress(.aligning)
             let (aligned, alignSeconds) = await measure { TranscriptAligner().align(transcript, diarization) }
@@ -103,8 +124,10 @@ public enum OfflinePass {
             let solo = SpeechRegions.solo(diarization.segments)
             var voiceprints: [String: [Float]] = [:]
             do {
-                let extractor = WeSpeakerVoiceprintExtractor()
+                let extractor = WeSpeakerVoiceprintExtractor(computeUnits: computeUnits)
                 let (_, load) = try await measure { try await extractor.prepare() }
+                let clip = try await loadAudio()
+                try Task.checkCancellation()
                 let (_, run) = try await measure {
                     for speaker in diarization.speakers {
                         let regions = SpeechRegions.earliest(solo[speaker] ?? [], maxSeconds: 30)
@@ -123,6 +146,8 @@ public enum OfflinePass {
                        threshold: threshold, minLearnSeconds: minLearnSeconds)
             }
             stages.append(StageMetrics(stage: "naming", processingSeconds: namingSeconds, audioSeconds: audioSeconds))
+            stages.insert(StageMetrics(stage: "audio", processingSeconds: audioLoadSeconds, audioSeconds: audioSeconds),
+                          at: 0)
 
             progress(.done)
             return OfflineResult(transcript: aligned, segments: diarization.segments, speakers: named.speakers,
@@ -141,7 +166,9 @@ public enum OfflinePass {
                               gallery: [String: [Float]], threshold: Double, minLearnSeconds: Double)
         -> (speakers: [FinalSpeaker], updates: [String: [Float]]) {
         var out: [FinalSpeaker] = []
-        var updates: [String: [Float]] = [:]
+        // Per person, the best-scoring speaker heard clearly enough to refresh their voiceprint:
+        // a person matched by two final speakers is updated once, from the better match.
+        var learn: [String: (voiceprint: [Float], score: Double)] = [:]
         var unknown = 0
         for label in speakers {
             let regions = solo[label] ?? []
@@ -152,9 +179,8 @@ public enum OfflinePass {
             let display: String
             if let person {
                 display = person
-                if let vp, soloSeconds >= minLearnSeconds, let old = updates[person] ?? gallery[person],
-                   old.count == vp.count {
-                    updates[person] = Chunking.average([old, vp])
+                if let vp, let score = match?.score, soloSeconds >= minLearnSeconds, score > (learn[person]?.score ?? -.infinity) {
+                    learn[person] = (vp, score)
                 }
             } else {
                 unknown += 1
@@ -163,6 +189,12 @@ public enum OfflinePass {
             out.append(FinalSpeaker(label: label, person: person, score: match?.score ?? nil, displayName: display,
                                     soloSeconds: soloSeconds, voiceprint: vp,
                                     sample: SpeechRegions.longest(regions, maxSeconds: 6)))
+        }
+        var updates: [String: [Float]] = [:]
+        for (person, best) in learn {
+            if let old = gallery[person], old.count == best.voiceprint.count {
+                updates[person] = Chunking.average([old, best.voiceprint])
+            }
         }
         return (out, updates)
     }

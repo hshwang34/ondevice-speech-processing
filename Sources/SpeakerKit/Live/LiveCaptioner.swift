@@ -26,6 +26,10 @@ public actor LiveCaptioner {
     /// Duration of one encoder output frame: shift samples / valid frames per chunk (80 ms for 320 ms).
     private let frameMs = LiveCaptioner.chunkSize.shiftSamples * 1000 / (16_000 * LiveCaptioner.chunkSize.validOutputLen)
     private var tokenCount = 0
+    /// Mirror of the manager's input buffer length: the model runs once this reaches a full chunk,
+    /// then the buffer shifts by 320 ms. Used only to tell calls that ran the model from those that
+    /// just buffered audio.
+    private var pendingSamples = 0
     public private(set) var words: [Word] = []
 
     public init() {}
@@ -47,11 +51,24 @@ public actor LiveCaptioner {
         try await manager.loadModels(to: nil, configuration: nil, progressHandler: handler)
     }
 
-    /// Feeds 16 kHz mono samples. Returns the full word list when new tokens were decoded, else nil.
-    public func append(_ samples: [Float]) async throws -> [Word]? {
+    public struct AppendResult: Sendable {
+        /// The full word list when new tokens were decoded, else nil.
+        public let words: [Word]?
+        /// Whether this call ran the model at least once (rather than only buffering audio).
+        public let decoded: Bool
+    }
+
+    /// Feeds 16 kHz mono samples.
+    public func append(_ samples: [Float]) async throws -> AppendResult {
         guard !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))
-        else { return nil }
+        else { return AppendResult(words: nil, decoded: false) }
+        pendingSamples += samples.count
+        var decoded = false
+        while pendingSamples >= Self.chunkSize.chunkSamples {
+            pendingSamples -= Self.chunkSize.shiftSamples
+            decoded = true
+        }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { src in
             buffer.floatChannelData![0].update(from: src.baseAddress!, count: samples.count)
@@ -60,7 +77,7 @@ public actor LiveCaptioner {
         if await manager.eouDetected {
             try await manager.rearm(keepTranscript: true)
         }
-        return await refresh()
+        return AppendResult(words: await refresh(), decoded: decoded)
     }
 
     /// Pushes the last partial chunk through (padding with silence) and returns all words.

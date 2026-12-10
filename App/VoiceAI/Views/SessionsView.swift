@@ -16,6 +16,7 @@ struct SessionsView: View {
             List {
                 ForEach(sessions) { session in
                     NavigationLink(value: session.id) { SessionRow(session: session) }
+                        .deleteDisabled(recorder.activeSessionID == session.id)
                 }
                 .onDelete(perform: delete)
             }
@@ -65,6 +66,8 @@ struct SessionsView: View {
     private func delete(_ offsets: IndexSet) {
         for i in offsets {
             let session = sessions[i]
+            // Never delete the session being recorded or processed (its file is still in use).
+            guard session.id != recorder.activeSessionID else { continue }
             try? FileManager.default.removeItem(at: session.audioURL)
             context.delete(session)
         }

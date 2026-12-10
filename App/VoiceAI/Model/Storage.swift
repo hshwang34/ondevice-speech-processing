@@ -74,7 +74,14 @@ final class Person {
     }
 
     var vector: [Float] {
-        get { voiceprint.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } }
+        get {
+            // Copy out with unaligned loads: Data's storage need not be Float-aligned.
+            voiceprint.withUnsafeBytes { raw in
+                (0..<raw.count / MemoryLayout<Float>.size).map {
+                    raw.loadUnaligned(fromByteOffset: $0 * MemoryLayout<Float>.size, as: Float.self)
+                }
+            }
+        }
         set {
             voiceprint = Person.data(newValue)
             updatedAt = .now
@@ -92,7 +99,7 @@ final class Person {
 }
 
 /// Timings kept per session and exported through the share sheet.
-struct SessionTimings: Codable {
+struct SessionTimings: Codable, Sendable {
     var audioSeconds: Double
     var liveCaptioner: String
     var liveDiarizer: String
@@ -102,6 +109,8 @@ struct SessionTimings: Codable {
     var offlineStages: [StageMetrics]
     var offlineDiarizerInternal: [String: Double]
     var offlineWallSeconds: Double?
+    /// How the numbers were produced (compute units, chunk size, threshold, capture gaps).
+    var settings: [String: String]?
 
     /// Processing seconds summed over the after-session stages.
     var offlineProcessingSeconds: Double { offlineStages.map(\.processingSeconds).reduce(0, +) }
@@ -112,7 +121,7 @@ struct SessionTimings: Codable {
 }
 
 /// What the Share button exports.
-struct SessionExport: Encodable {
+struct SessionExport: Encodable, Sendable {
     let date: Date
     let audioSeconds: Double
     let timings: SessionTimings?

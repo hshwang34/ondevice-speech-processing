@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import SpeakerKit
@@ -151,4 +152,77 @@ private func tagged(_ text: String, _ start: Double, _ end: Double, _ speaker: S
         gallery: ["Dana": [1, 0]], threshold: 0.5, minLearnSeconds: 10)
     #expect(out.speakers.map(\.displayName) == ["Dana", "Unknown 1", "Unknown 2"])
     #expect(out.updates.keys.sorted() == ["Dana"])
+}
+
+// MARK: - Fix round: reconciliation details, naming dedup, clock, streaming resampler
+
+@Test func pairsWithoutAnySpeakerAreLeftOutOfThePercentage() {
+    let live = [tagged("a", 0, 1, nil), tagged("b", 1, 2, "S1")]
+    let final = [tagged("a", 0, 1, nil), tagged("b", 1, 2, "A")]
+    let r = Reconciliation.compute(live: live, final: final, liveNames: [:], finalNames: [:])
+    #expect(r.pairedWords == 2)
+    #expect(r.comparedWords == 1)
+    #expect(r.percentChanged == 0)
+}
+
+@Test func finalSpeakerShownUnderTwoLiveLabelsCountsAsSplit() {
+    let live = [tagged("a", 0, 1, "S1"), tagged("b", 1, 2, "S2"), tagged("c", 2, 3, "S3")]
+    let final = [tagged("a", 0, 1, "A"), tagged("b", 1, 2, "A"), tagged("c", 2, 3, "B")]
+    let r = Reconciliation.compute(live: live, final: final, liveNames: [:], finalNames: [:])
+    #expect(r.splitFinalSpeakers == 1)
+}
+
+@Test func shownNamesArePerWord() {
+    // The same live label showed "Dana" for the first word and no name for the second.
+    let shown = [ShownWord(word: word("a", 0, 1), speaker: "S1", name: "Dana"),
+                 ShownWord(word: word("b", 1, 2), speaker: "S1", name: nil)]
+    let final = [tagged("a", 0, 1, "A"), tagged("b", 1, 2, "A")]
+    let r = Reconciliation.compute(shown: shown, final: final, finalNames: ["A": "Lee"])
+    #expect(r.changedWords == 1)  // "Dana" vs "Lee"; the unnamed word falls back to labels
+}
+
+@Test func personMatchedByTwoSpeakersIsUpdatedOnceFromTheBetterMatch() {
+    let out = OfflinePass.naming(
+        speakers: ["S1", "S2"], solo: ["S1": [0...12], "S2": [20...35]],
+        voiceprints: ["S1": [1, 0.2], "S2": [1, 0]], gallery: ["Dana": [1, 0]], threshold: 0.5, minLearnSeconds: 10)
+    #expect(out.speakers.map(\.displayName) == ["Dana", "Dana"])
+    let expected = Chunking.average([[1, 0], [1, 0]])
+    #expect(out.updates["Dana"] == expected)
+}
+
+@Test func sessionClockSubtractsCaptureGaps() {
+    let clock = SessionClock()
+    let t0 = ContinuousClock.now
+    clock.observe(seconds: 1, capturedAt: t0)
+    clock.observe(seconds: 1, capturedAt: t0.advanced(by: .seconds(1.05)))  // jitter, not a gap
+    #expect(clock.gapSeconds == 0)
+    clock.observe(seconds: 1, capturedAt: t0.advanced(by: .seconds(5)))  // 3 s interruption
+    #expect(abs(clock.gapSeconds - 3) < 1e-6)
+}
+
+@Test func streamingResampleMatchesOneShot() throws {
+    let rate = 48_000.0
+    let samples: [Float] = (0..<96_000).map { (i: Int) -> Float in
+        let phase: Double = 2 * Double.pi * 440 * Double(i) / rate
+        return Float(sin(phase) * 0.5)
+    }
+
+    let whole = StreamConverter()
+    let oneShot = try whole.convert(samples, sampleRate: rate) + whole.finish()
+
+    let chunked = StreamConverter()
+    var streamed: [Float] = []
+    var i = 0
+    while i < samples.count {  // 4096-frame buffers, like a mic tap, with an uneven last one
+        let end = min(i + 4096, samples.count)
+        streamed += try chunked.convert(Array(samples[i..<end]), sampleRate: rate)
+        i = end
+    }
+    streamed += try chunked.finish()
+
+    #expect(abs(streamed.count - 32_000) <= 1)
+    #expect(abs(oneShot.count - 32_000) <= 1)
+    let n = min(streamed.count, oneShot.count)
+    let maxDiff = (0..<n).map { abs(streamed[$0] - oneShot[$0]) }.max() ?? 0
+    #expect(maxDiff < 1e-3)
 }

@@ -1,6 +1,8 @@
+import CoreTransferable
 import SpeakerKit
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One session: final transcript by speaker (or the live one until the careful pass has run),
 /// live-vs-final comparison, unknown speakers to name, and the Timing tab with export.
@@ -17,6 +19,9 @@ struct SessionDetailView: View {
     @State private var draftNames: [String: String] = [:]
 
     enum Tab: String, CaseIterable { case transcript = "Transcript", timing = "Timing" }
+
+    /// Solo speech an unknown speaker needs before it can be named (and their voice saved).
+    static let minNamingSeconds = 3.0
 
     var body: some View {
         List {
@@ -35,8 +40,9 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if let url = exportURL() {
-                    ShareLink(item: url) { Label("Export timings", systemImage: "square.and.arrow.up") }
+                // The file is written only when the share sheet asks for it.
+                ShareLink(item: TimingsExport(session), preview: SharePreview("VoiceAI timings")) {
+                    Label("Export timings", systemImage: "square.and.arrow.up")
                 }
             }
         }
@@ -58,7 +64,7 @@ struct SessionDetailView: View {
                 Section {
                     Text("Live vs final: \(rec.percentChanged, format: .number.precision(.fractionLength(1)))% of words changed speaker")
                         .font(.headline)
-                    Text("\(rec.changedWords) of \(rec.pairedWords) matched words · \(rec.unpairedLiveWords) live-only, \(rec.unpairedFinalWords) final-only")
+                    Text("\(rec.changedWords) of \(rec.comparedWords) compared words · \(rec.unpairedLiveWords) live-only, \(rec.unpairedFinalWords) final-only · \(rec.splitFinalSpeakers) speaker(s) shown under two live labels")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -72,7 +78,7 @@ struct SessionDetailView: View {
         } else {
             Section {
                 switch recorder.state {
-                case .processing(let step) where session.status == .processing:
+                case .processing(let step) where recorder.activeSessionID == session.id:
                     HStack { ProgressView(); Text("Careful pass: \(step)") }
                 default:
                     if let error = session.errorMessage { Text(error).foregroundStyle(.red) }
@@ -130,7 +136,7 @@ struct SessionDetailView: View {
                 }
             }
             if speaker.person == nil, assigned == nil {
-                if speaker.voiceprint != nil, speaker.soloSeconds >= 10 {
+                if speaker.voiceprint != nil, speaker.soloSeconds >= Self.minNamingSeconds {
                     HStack {
                         TextField("Name", text: binding(speaker.label))
                             .textFieldStyle(.roundedBorder)
@@ -142,7 +148,7 @@ struct SessionDetailView: View {
                             .disabled((draftNames[speaker.label] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 } else {
-                    Text("Too little solo speech to learn this voice (needs 10 s).")
+                    Text("Too little solo speech to learn this voice (needs 3 s).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -175,25 +181,34 @@ struct SessionDetailView: View {
         return final.speakers.first { $0.label == label }?.displayName ?? label
     }
 
-    // MARK: - Export
+}
 
-    private func exportURL() -> URL? {
-        let export = SessionExport(date: session.date, audioSeconds: session.duration, timings: session.timings,
-                                   reconciliation: session.reconciliation,
-                                   percentWordsChangedSpeaker: session.reconciliation?.percentChanged)
+/// The Share button's JSON file, built only when the share sheet requests it.
+struct TimingsExport: Transferable {
+    let export: SessionExport
+
+    init(_ session: Session) {
+        export = SessionExport(date: session.date, audioSeconds: session.duration, timings: session.timings,
+                               reconciliation: session.reconciliation,
+                               percentWordsChangedSpeaker: session.reconciliation?.percentChanged)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { item in
+            SentTransferredFile(try item.write())
+        }
+    }
+
+    private func write() throws -> URL {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(export) else { return nil }
-        let stamp = session.date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
+        let data = try encoder.encode(export)
+        let stamp = export.date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "")
         let url = URL.temporaryDirectory.appending(path: "voiceai-timings-\(stamp).json")
-        do {
-            try data.write(to: url)
-            return url
-        } catch {
-            return nil
-        }
+        try data.write(to: url)
+        return url
     }
 }
 
@@ -254,10 +269,18 @@ private struct TimingSections: View {
             } header: {
                 Text("After the session (\(t.audioSeconds.formatted(.number.precision(.fractionLength(0)))) s of audio)")
             }
+            if let settings = t.settings, !settings.isEmpty {
+                Section("Settings") {
+                    ForEach(settings.sorted(by: { $0.key < $1.key }), id: \.key) { key, value in
+                        LabeledContent(key, value: value)
+                    }
+                }
+            }
             if let r = reconciliation {
                 Section("Live vs final") {
                     LabeledContent("Words that changed speaker", value: "\(r.percentChanged.formatted(.number.precision(.fractionLength(1))))%")
-                    LabeledContent("Matched words", value: "\(r.pairedWords)")
+                    LabeledContent("Compared words", value: "\(r.comparedWords) of \(r.pairedWords) matched")
+                    LabeledContent("Final speakers split across live labels", value: "\(r.splitFinalSpeakers)")
                     LabeledContent("Live words / final words", value: "\(r.liveWords) / \(r.finalWords)")
                 }
             }

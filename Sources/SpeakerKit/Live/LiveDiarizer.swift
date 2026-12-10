@@ -50,7 +50,9 @@ public actor LiveDiarizer {
         if let progress { handler = { progress($0.fractionCompleted) } }
         switch engine {
         case .lseend(let variant):
-            let d = LSEENDDiarizer(timelineConfig: nil)
+            // Smoothing: a speaker must be on for 2 frames (200 ms) to start a segment and off for
+            // 3 frames (300 ms) to end it, which stops labels flickering on single frames.
+            let d = LSEENDDiarizer(timelineConfig: DiarizerTimelineConfig(minFramesOn: 2, minFramesOff: 3))
             try await d.initialize(variant: variant, progressHandler: handler)
             ops = Ops(add: { try d.addAudio($0, sourceSampleRate: nil) },
                       process: { try d.process() != nil },
@@ -62,7 +64,10 @@ public actor LiveDiarizer {
             // CPU + Neural Engine: iOS refuses GPU work while the screen is locked.
             let models = try await SortformerModels.loadFromHuggingFace(config: config, computeUnits: .cpuAndNeuralEngine,
                                                                         progressHandler: handler)
-            let d = SortformerDiarizer(config: config)
+            var timeline = DiarizerTimelineConfig.sortformerDefault
+            timeline.minFramesOn = 3  // 240 ms on / off smoothing (80 ms frames)
+            timeline.minFramesOff = 3
+            let d = SortformerDiarizer(config: config, timelineConfig: timeline)
             d.initialize(models: models)
             ops = Ops(add: { try d.addAudio($0, sourceSampleRate: nil) },
                       process: { try d.process() != nil },

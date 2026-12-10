@@ -90,9 +90,9 @@ struct RecordView: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
-            if let start = recorder.startDate {
-                TimelineView(.periodic(from: start, by: 1)) { context in
-                    Text(Duration.seconds(context.date.timeIntervalSince(start)), format: .time(pattern: .minuteSecond))
+            if let clock = recorder.clock {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    Text(Duration.seconds(clock.now()), format: .time(pattern: .minuteSecond))
                         .font(.title2.monospacedDigit())
                 }
             }
