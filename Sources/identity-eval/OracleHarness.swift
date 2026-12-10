@@ -38,6 +38,17 @@ enum OracleHarness {
         return hi > lo ? Array(samples[lo..<hi]) : []
     }
 
+    /// A fixed-length test clip: starts where `r` starts and is exactly `length` seconds of samples
+    /// (`Int((length * sampleRate).rounded())`, so 10 s is 160,000 samples). Nil when that runs past the audio.
+    static func clip(_ samples: [Float], _ r: ClosedRange<Double>, length: Double) -> [Float]? {
+        let lo = index(r.lowerBound, count: samples.count)
+        let hi = lo + Int((length * sampleRate).rounded())
+        return hi <= samples.count ? Array(samples[lo..<hi]) : nil
+    }
+
+    /// Method text recorded in both reports' settings.
+    static let enrollmentMethod = "concatenated solo regions, ≤10 s chunks averaged and L2-renormalized"
+
     /// `limit` items spread evenly across `items` (all of them when `limit` is 0 or not smaller than the count).
     static func evenlySpaced<T>(_ items: [T], limit: Int) -> [T] {
         guard limit > 0, items.count > limit else { return items }
@@ -95,7 +106,8 @@ enum OracleHarness {
                         let cut = evenlySpaced(SoloSpeech.clips(regions[person] ?? [], length: length), limit: c.maxClips)
                         if !cut.isEmpty { any = true }
                         for r in cut {
-                            let vp = try await extractor.voiceprint(slice(audio.samples, r))
+                            guard let samples = clip(audio.samples, r, length: length) else { continue }
+                            let vp = try await extractor.voiceprint(samples)
                             clips[length, default: []].append(TestClip(person: person, series: series, voiceprint: vp))
                         }
                     }
@@ -113,11 +125,12 @@ enum OracleHarness {
         ]
         let report = IdentityReport.Oracle(
             settings: .init(threshold: c.threshold, enrollSeconds: c.enrollSeconds, clipLengths: clipLengths,
-                            maxClipsPerPersonPerMeeting: c.maxClips, extractor: extractor.name, meetings: meetings),
+                            maxClipsPerPersonPerMeeting: c.maxClips, extractor: extractor.name, meetings: meetings,
+                            enrollmentMethod: enrollmentMethod),
             galleryPeople: gallery.keys.sorted(), results: results, skipped: skipped, notes: notes)
 
         try FileManager.default.createDirectory(at: c.outDir, withIntermediateDirectories: true)
-        let out = c.outDir.appendingPathComponent("identity_eval_oracle.json")
+        let out = c.outDir.appendingPathComponent(String(format: "identity_eval_oracle_t%.2f.json", c.threshold))
         try report.write(to: out)
         printTable(results, threshold: c.threshold)
         if !skipped.isEmpty { print("skipped: \(skipped.joined(separator: ", "))") }

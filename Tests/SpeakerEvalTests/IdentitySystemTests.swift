@@ -43,6 +43,6 @@ struct IdentitySystemTests {
             predictions: ["S1": "bob", "S2": "alice", "S3": nil],
             truthMapping: ["S1": "alice", "S3": "alice"], enrolled: ["alice", "bob"],
             withoutVoiceprint: ["S3"])
-        #expect(d.map(\.outcome) == [.wrongPerson, .wronglyNew, .noVoiceprint])
+        #expect(d.map(\.outcome) == [.wrongPerson, .strangerNamed, .noVoiceprint])
     }
 }

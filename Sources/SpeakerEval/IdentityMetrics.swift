@@ -34,7 +34,8 @@ public enum Verification {
     /// A trial is accepted when `score >= threshold`.
     ///
     /// EER candidates are the unique scores. The candidate minimizing |FAR − FRR| wins; if several tie,
-    /// the LOWEST such threshold is used. EER is reported as (FAR + FRR) / 2 there.
+    /// the LOWEST such threshold is used (ties compared exactly on integer counts, not floats). EER is reported
+    /// as (FAR + FRR) / 2 there. Cost is O(N log N): one sort plus one sweep.
     public static func score(_ trials: [Trial], threshold: Double) -> VerificationResult {
         let targetScores = trials.filter { $0.isTarget }.map(\.score)
         let impostorScores = trials.filter { !$0.isTarget }.map(\.score)
@@ -48,14 +49,26 @@ public enum Verification {
         var eer: Double?
         var eerThreshold: Double?
         if !targetScores.isEmpty && !impostorScores.isEmpty {
-            var bestGap = Double.infinity
-            for candidate in Set(trials.map(\.score)).sorted() {
-                let (far, frr) = rates(at: candidate)
-                let gap = abs(far! - frr!)
+            // Sort once, sweep the unique scores ascending with running counts below the candidate:
+            // FRR count = targets below it, FAR count = impostors not below it.
+            let sorted = trials.sorted { $0.score < $1.score }
+            let targetTotal = targetScores.count, impostorTotal = impostorScores.count
+            var targetsBelow = 0, impostorsBelow = 0
+            var bestGap = Int.max  // |fa*T - fr*I|, i.e. |FAR - FRR| scaled by T*I: exact integer comparison
+            var i = 0
+            while i < sorted.count {
+                let candidate = sorted[i].score
+                let fa = impostorTotal - impostorsBelow
+                let fr = targetsBelow
+                let gap = abs(fa * targetTotal - fr * impostorTotal)
                 if gap < bestGap {  // strict: ascending order keeps the lowest threshold on ties
                     bestGap = gap
-                    eer = (far! + frr!) / 2
+                    eer = (Double(fa) / Double(impostorTotal) + Double(fr) / Double(targetTotal)) / 2
                     eerThreshold = candidate
+                }
+                while i < sorted.count && sorted[i].score == candidate {
+                    if sorted[i].isTarget { targetsBelow += 1 } else { impostorsBelow += 1 }
+                    i += 1
                 }
             }
         }

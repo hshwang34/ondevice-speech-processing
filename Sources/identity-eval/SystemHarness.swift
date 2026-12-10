@@ -189,13 +189,21 @@ enum SystemHarness {
         print("pooled: identity \(pct(pooledStrict.rate)) strict / \(pct(pooledGenerous.rate)) generous, "
               + "plain DER \(pct(pooledPlain.rate)) strict, \(counts(pooledCounts))")
 
+        let notes = [
+            "Thresholds and EER were measured on the same \(c.series.count) series they report on, so they are optimistic for unseen speakers.",
+            "Identity error counts named time attributed to the wrong person; new-k labels may map only onto never-enrolled people.",
+        ]
         let report = IdentityReport.System(
             settings: .init(diarizer: c.diarizer, threshold: c.threshold, enrollSeconds: c.enrollSeconds,
-                            gallery: c.allGalleries ? "all" : "series", extractor: extractor.name, series: c.series),
+                            gallery: c.allGalleries ? "all" : "series", extractor: extractor.name, series: c.series,
+                            enrollmentMethod: OracleHarness.enrollmentMethod,
+                            cacheDir: c.diarizer == oracleName ? nil : c.cacheDir.path),
             enrollment: enrollment, meetings: meetings, pooledIdentityStrict: pooledStrict,
-            pooledIdentityGenerous: pooledGenerous, pooledPlainStrict: pooledPlain, pooledOutcomeCounts: pooledCounts)
+            pooledIdentityGenerous: pooledGenerous, pooledPlainStrict: pooledPlain, pooledOutcomeCounts: pooledCounts, notes: notes)
         try FileManager.default.createDirectory(at: c.outDir, withIntermediateDirectories: true)
-        let out = c.outDir.appendingPathComponent("identity_eval_system_\(c.diarizer).json")
+        let name = String(format: "identity_eval_system_%@_%@_t%.2f.json",
+                          c.diarizer, c.allGalleries ? "all" : "series", c.threshold)
+        let out = c.outDir.appendingPathComponent(name)
         try report.write(to: out)
         print("wrote \(out.path)")
     }

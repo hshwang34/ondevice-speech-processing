@@ -19,6 +19,11 @@ guard let mode = args.first, mode == "oracle" || mode == "system" else {
 }
 args.removeFirst()
 
+let common: Set<String> = ["data", "audio", "out", "threshold", "enroll-seconds", "series"]
+let allowed: Set<String> = mode == "oracle"
+    ? common.union(["max-clips"])
+    : common.union(["diarizer", "cache", "gallery"])
+
 var options: [String: String] = [:]
 var it = args.makeIterator()
 while let flag = it.next() {
@@ -26,7 +31,13 @@ while let flag = it.next() {
         print(usage)
         exit(64)
     }
-    options[String(flag.dropFirst(2))] = value
+    let name = String(flag.dropFirst(2))
+    guard allowed.contains(name) else {
+        FileHandle.standardError.write(Data("error: unknown flag --\(name) for \(mode)\n".utf8))
+        print(usage)
+        exit(64)
+    }
+    options[name] = value
 }
 
 guard let threshold = Double(options["threshold"] ?? "0.5"),
@@ -43,6 +54,10 @@ if mode == "system" {
     let gallery = options["gallery"] ?? "series"
     guard let diarizer = options["diarizer"], gallery == "series" || gallery == "all" else {
         print(usage)
+        exit(64)
+    }
+    guard diarizer == SystemHarness.oracleName || DiarizerFactory.names.contains(diarizer) else {
+        FileHandle.standardError.write(Data("error: unknown diarizer '\(diarizer)' (use \(DiarizerFactory.names.joined(separator: ", ")), or oracle)\n".utf8))
         exit(64)
     }
     let system = SystemHarness.Config(

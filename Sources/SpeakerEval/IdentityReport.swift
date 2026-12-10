@@ -19,9 +19,13 @@ public enum IdentityReport {
             public let maxClipsPerPersonPerMeeting: Int
             public let extractor: String
             public let meetings: [String]
+            /// How each enrollment voiceprint was made.
+            public let enrollmentMethod: String
 
             public init(threshold: Double, enrollSeconds: Double, clipLengths: [Double],
-                        maxClipsPerPersonPerMeeting: Int, extractor: String, meetings: [String]) {
+                        maxClipsPerPersonPerMeeting: Int, extractor: String, meetings: [String],
+                        enrollmentMethod: String) {
+                self.enrollmentMethod = enrollmentMethod
                 self.threshold = threshold; self.enrollSeconds = enrollSeconds; self.clipLengths = clipLengths
                 self.maxClipsPerPersonPerMeeting = maxClipsPerPersonPerMeeting
                 self.extractor = extractor; self.meetings = meetings
@@ -89,9 +93,14 @@ public enum IdentityReport {
             public let gallery: String
             public let extractor: String
             public let series: [String]
+            /// How each enrollment voiceprint was made.
+            public let enrollmentMethod: String
+            /// Directory cached diarizations were read from / written to; nil for the oracle diarizer (no cache).
+            public let cacheDir: String?
 
             public init(diarizer: String, threshold: Double, enrollSeconds: Double, gallery: String,
-                        extractor: String, series: [String]) {
+                        extractor: String, series: [String], enrollmentMethod: String, cacheDir: String?) {
+                self.enrollmentMethod = enrollmentMethod; self.cacheDir = cacheDir
                 self.diarizer = diarizer; self.threshold = threshold; self.enrollSeconds = enrollSeconds
                 self.gallery = gallery; self.extractor = extractor; self.series = series
             }
@@ -156,9 +165,12 @@ public enum IdentityReport {
         public let pooledIdentityGenerous: Totals
         public let pooledPlainStrict: Totals
         public let pooledOutcomeCounts: [String: Int]
+        public let notes: [String]
 
         public init(settings: Settings, enrollment: [Enrollment], meetings: [Meeting], pooledIdentityStrict: Totals,
-                    pooledIdentityGenerous: Totals, pooledPlainStrict: Totals, pooledOutcomeCounts: [String: Int]) {
+                    pooledIdentityGenerous: Totals, pooledPlainStrict: Totals, pooledOutcomeCounts: [String: Int],
+                    notes: [String]) {
+            self.notes = notes
             self.settings = settings; self.enrollment = enrollment; self.meetings = meetings
             self.pooledIdentityStrict = pooledIdentityStrict; self.pooledIdentityGenerous = pooledIdentityGenerous
             self.pooledPlainStrict = pooledPlainStrict; self.pooledOutcomeCounts = pooledOutcomeCounts

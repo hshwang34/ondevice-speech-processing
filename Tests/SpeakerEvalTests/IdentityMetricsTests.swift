@@ -12,7 +12,19 @@ struct IdentityMetricsTests {
     @Test func knownEER() {
         // targets 0.6,0.4 ; impostors 0.5,0.3 → at threshold 0.5: FRR 0.5, FAR 0.5 → EER 0.5
         let t = [0.6, 0.4].map { Trial(score: $0, isTarget: true) } + [0.5, 0.3].map { Trial(score: $0, isTarget: false) }
-        #expect(Verification.score(t, threshold: 0.5).eer == 0.5)
+        let r = Verification.score(t, threshold: 0.5)
+        #expect(r.eer == 0.5)
+        #expect(r.eerThreshold == 0.5)  // t=0.5: FAR 1/2 (0.5 accepted), FRR 1/2 (0.4 rejected): gap 0
+    }
+
+    @Test func eerExactTieOnCountsTakesLowestThreshold() {
+        // 3 targets (0.2, 0.3, 0.5), 3 impostors (0.1, 0.3, 0.5). Candidates (impostors accepted fa, targets rejected fr):
+        // 0.1: (3,0) gap 3 | 0.2: (2,0) gap 2 | 0.3: (2,1) gap 1 | 0.5: (1,2) gap 1.
+        // FAR 2/3 vs FRR 1/3 and FAR 1/3 vs FRR 2/3 tie exactly in counts (|fa*3 - fr*3| = 3), so the lowest, 0.3, wins.
+        let t = [0.2, 0.3, 0.5].map { Trial(score: $0, isTarget: true) } + [0.1, 0.3, 0.5].map { Trial(score: $0, isTarget: false) }
+        let r = Verification.score(t, threshold: 0.3)
+        #expect(r.eerThreshold == 0.3)
+        #expect(r.eer == 0.5)
     }
 
     @Test func eerNilWithoutImpostors() {

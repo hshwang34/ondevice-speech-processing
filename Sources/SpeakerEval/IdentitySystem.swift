@@ -7,8 +7,8 @@ public enum Outcome: String, Sendable, Encodable {
     case correct
     /// Truth is an enrolled person and the system named someone else.
     case wrongPerson
-    /// Truth is no enrolled person, but the system named someone (a false accept).
-    case wronglyNew
+    /// Truth is a stranger (no enrolled person), but the system named someone: a false accept.
+    case strangerNamed
     /// Truth is no enrolled person and the system said "new".
     case correctlyNew
     /// Truth is an enrolled person, but the system said "new".
@@ -75,7 +75,7 @@ public enum IdentitySystem {
 
     /// Classifies each detected speaker's prediction against `truthMapping` (detected → reference person,
     /// the DER optimal mapping). A speaker absent from `truthMapping` maps to no reference person.
-    /// A truth person who is not in `enrolled` counts like no person: "new" is right, a name is `wronglyNew`.
+    /// A truth person who is not in `enrolled` counts like no person: "new" is right, a name is `strangerNamed`.
     /// Speakers in `withoutVoiceprint` get `.noVoiceprint` regardless. Output follows `detected` order.
     public static func decisions(detected: [String], predictions: [String: String?],
                                  truthMapping: [String: String], enrolled: Set<String>,
@@ -90,7 +90,7 @@ public enum IdentitySystem {
             } else if let truth, enrolled.contains(truth) {
                 outcome = predicted == nil ? .missedKnown : (predicted == truth ? .correct : .wrongPerson)
             } else {
-                outcome = predicted == nil ? .correctlyNew : .wronglyNew
+                outcome = predicted == nil ? .correctlyNew : .strangerNamed
             }
             return SpeakerDecision(detected: d, predicted: predicted, bestScore: scores[d], truth: truth, outcome: outcome)
         }
