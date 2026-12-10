@@ -1,14 +1,19 @@
 import Foundation
+import SpeakerKit
 
-// usage: identity-eval oracle [--data data/ami] [--audio audio] [--out output/identity]
+// usage: identity-eval system --diarizer <name|oracle> [--cache output/bench] [--gallery series|all] [same flags]
+//        identity-eval oracle [--data data/ami] [--audio audio] [--out output/identity]
 //        [--threshold 0.5] [--enroll-seconds 30] [--max-clips 50] [--series IS1009,ES2004,TS3003,EN2002]
 let usage = """
 usage: identity-eval oracle [--data data/ami] [--audio audio] [--out output/identity] \
 [--threshold 0.5] [--enroll-seconds 30] [--max-clips 50] [--series IS1009,ES2004,TS3003,EN2002]
+       identity-eval system --diarizer <\(DiarizerFactory.names.joined(separator: "|"))|oracle> [--cache output/bench] \
+[--gallery series|all] [--data data/ami] [--audio audio] [--out output/identity] [--threshold 0.5] \
+[--enroll-seconds 30] [--series IS1009,ES2004,TS3003,EN2002]
 """
 
 var args = Array(CommandLine.arguments.dropFirst())
-guard let mode = args.first, mode == "oracle" else {
+guard let mode = args.first, mode == "oracle" || mode == "system" else {
     print(usage)
     exit(64)
 }
@@ -32,6 +37,30 @@ else {
     exit(64)
 }
 
+let seriesList = (options["series"] ?? "IS1009,ES2004,TS3003,EN2002").split(separator: ",").map(String.init)
+
+if mode == "system" {
+    let gallery = options["gallery"] ?? "series"
+    guard let diarizer = options["diarizer"], gallery == "series" || gallery == "all" else {
+        print(usage)
+        exit(64)
+    }
+    let system = SystemHarness.Config(
+        dataDir: URL(fileURLWithPath: options["data"] ?? "data/ami"),
+        audioDir: URL(fileURLWithPath: options["audio"] ?? "audio"),
+        outDir: URL(fileURLWithPath: options["out"] ?? "output/identity"),
+        cacheDir: URL(fileURLWithPath: options["cache"] ?? "output/bench"),
+        diarizer: diarizer, threshold: threshold, enrollSeconds: enrollSeconds,
+        allGalleries: gallery == "all", series: seriesList)
+    do {
+        try await SystemHarness.run(system)
+    } catch {
+        FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+    exit(0)
+}
+
 let config = OracleHarness.Config(
     dataDir: URL(fileURLWithPath: options["data"] ?? "data/ami"),
     audioDir: URL(fileURLWithPath: options["audio"] ?? "audio"),
@@ -39,7 +68,7 @@ let config = OracleHarness.Config(
     threshold: threshold,
     enrollSeconds: enrollSeconds,
     maxClips: maxClips,
-    series: (options["series"] ?? "IS1009,ES2004,TS3003,EN2002").split(separator: ",").map(String.init))
+    series: seriesList)
 
 do {
     try await OracleHarness.run(config)
